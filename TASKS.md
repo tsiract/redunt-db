@@ -157,7 +157,7 @@ Then the later milestones:
 - [x] `.checkpoint.md`
 - [x] `.gitignore`
 - [x] `Makefile` (dev/kill/check contract)
-- [x] Commit documentation and open the pull request (PR #2)
+- [x] Commit documentation and open the pull request (**PR #1**)
 - [x] Commit the §3.8 deep-research notes + `feature-analysis-matrix.md`; update `.checkpoint.md`/`TASKS.md` to record the piece-by-piece analysis.
 - [x] Reorganize `docs/` into two tiers — `docs/inspirations/` (reference research) + `docs/plans/` (our architecture/decisions/experiments/benchmarks) — via `git mv`, and rewrite all relative links (0 broken).
 - [x] `docs/plans/README.md` — plans index + master plan mapping `PLAN.md` §17 deliverables A–F to documents.

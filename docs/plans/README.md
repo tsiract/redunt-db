@@ -160,3 +160,6 @@ Full per-system coverage (each system analyzed piece by piece) is tabulated in
 
 See [`TASKS.md`](../../TASKS.md) for the outstanding-work inventory and
 [`.checkpoint.md`](../../.checkpoint.md) for the current interruption/recovery state.
+
+For a point-in-time completeness and gap analysis against `PLAN.md` §17/§18, see
+[`phase-0-status.md`](./phase-0-status.md).

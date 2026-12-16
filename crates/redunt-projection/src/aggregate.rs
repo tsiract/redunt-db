@@ -481,11 +481,14 @@ mod tests {
     fn max_empty_is_null_and_roundtrips() {
         let mut s = AggState::new(AggKind::Max);
         assert_eq!(s.result(), Value::Null);
-        s.add(Some(&Value::Int(7))).unwrap();
-        s.add(Some(&Value::String("z".into()))).unwrap_err(); // non-orderable across types ok? orderable
+        // MIN/MAX order via the canonical `encode_value` bytes, so every
+        // encodable value type is admissible; here we track an integer max.
+        for v in [7i64, 3, 9] {
+            s.add(Some(&Value::Int(v))).unwrap();
+        }
         let bytes = s.encode();
         let back = AggState::decode(&bytes).unwrap();
-        assert_eq!(back.result(), Value::Int(7));
+        assert_eq!(back.result(), Value::Int(9));
     }
 
     #[test]

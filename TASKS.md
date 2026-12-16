@@ -1,8 +1,10 @@
 # TASKS.md — ReduntDB Phase 0 Work Inventory
 
 Legend: `[x]` done · `[~]` in progress · `[ ]` todo · `[!]` blocked.
-Scope note: current directive is **documentation first**; Rust prototypes are gated
-behind approval and are not started.
+Scope note: the earlier "documentation first" directive is **superseded**. Documentation is
+complete; a Phase 0 **execution** directive authorized the Rust prototypes, which have now
+started — M1 (record storage) and M2 (indexing) are implemented and measured. Later milestones
+(transactions, projections, query, partitioning, replication) are still not started.
 
 ## A. Research (Deliverable A — §3 systems + §3.8 additional systems)
 
@@ -78,22 +80,24 @@ Cross-system synthesis:
 
 - [x] `docs/plans/benchmarks/methodology.md`
 - [x] `docs/plans/benchmarks/environment.md`
-- [x] `docs/plans/benchmarks/results.md` (pending real measurements)
+- [x] `docs/plans/benchmarks/results.md` (Exp1 + Exp2 measured; other rows pending)
 - [x] `docs/plans/benchmarks/conclusions.md` (pending real measurements)
 
-## F. Prototype implementation (Deliverable C — code portion) — NOT STARTED
+## F. Prototype implementation (Deliverable C — code portion) — IN PROGRESS (M1 + M2 done)
 
-- [ ] Scaffold Rust workspace (`Cargo.toml`, `crates/`, `rust-toolchain.toml`)
-- [x] `Makefile` with `dev`, `kill`, `check`, `test`, `bench`, `clean` (docs-stage aware; becomes active once the workspace exists)
-- [ ] `redunt-core` (IDs, values, schema, encoding, record)
-- [ ] `redunt-storage` (engine, store, WAL, transactions)
-- [ ] `redunt-index` (hash, ordered, canonical key)
-- [ ] `redunt-query` (filter + query-backed field execution)
-- [ ] `redunt-projection` (lineage, backfill, incremental maintenance)
-- [ ] `redunt-partition` (virtual partitions, placement, epochs)
-- [ ] `redunt-server` (binary)
-- [ ] `benches/` (criterion) incl. comparison vs redb
-- [ ] `make check` green end-to-end
+- [x] Scaffold Rust workspace (`Cargo.toml`, `Cargo.lock`, `crates/`, `rust-toolchain.toml`)
+- [x] `Makefile` with `dev`, `kill`, `check`, `test`, `bench`, `clean` (active; no docs-stage no-ops)
+- [x] `redunt-core` (UUIDv7 IDs, values, schema, codec, record) — record format v1
+- [x] `redunt-storage` (engine trait, keyspace, record store, in-memory + redb substrate)
+- [x] `redunt-index` (canonical order-preserving `IndexKey`, ordered + hash indexes)
+- [x] `redunt-server` (binary; Phase 0 dev harness behind `make dev`; no wire protocol yet)
+- [x] `benches/` (Criterion) — `record_codec`, `index_lookup`, `storage_compare` (vs in-memory)
+- [x] `make check` green end-to-end (fmt + clippy `-D warnings` + build + 43 tests)
+- [ ] `redunt-storage`: WAL + transactions (snapshot isolation) — **M3**
+- [ ] `redunt-query` (filter + query-backed field execution) — M5
+- [ ] `redunt-projection` (lineage, backfill, incremental maintenance) — M4
+- [ ] `redunt-partition` (virtual partitions, placement, epochs) — M7
+- [ ] Replication feasibility using an established Raft library — M8
 
 ## G. Repository hygiene
 

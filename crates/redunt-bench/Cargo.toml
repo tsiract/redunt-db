@@ -1,0 +1,29 @@
+[package]
+name = "redunt-bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ReduntDB Phase 0 reproducible benchmark harness and Criterion benchmarks (PLAN.md §12)."
+publish = false
+
+[dependencies]
+redunt-core = { path = "../redunt-core" }
+redunt-storage = { path = "../redunt-storage" }
+redunt-index = { path = "../redunt-index" }
+
+[dev-dependencies]
+criterion = { workspace = true }
+tempfile = { workspace = true }
+
+[[bench]]
+name = "record_codec"
+harness = false
+
+[[bench]]
+name = "storage_compare"
+harness = false
+
+[[bench]]
+name = "index_lookup"
+harness = false

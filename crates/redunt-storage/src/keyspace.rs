@@ -1,0 +1,111 @@
+//! Physical key spaces and MVCC version-chain keys (`storage-engine.md` §5.2/§5.3).
+//!
+//! Every key begins with a 1-byte keyspace prefix so records, index entries,
+//! overflow fragments, and catalog metadata share one ordered namespace.
+//!
+//! ## Deviation from the written spec (evidence-driven)
+//!
+//! `storage-engine.md` §5.3 proposes `desc(varint(commit_ts))` — the bitwise
+//! inversion of a **LEB128** `commit_ts` — to order versions newest-first.
+//! LEB128 varints are **not** lexicographically order-preserving (e.g. `16384`
+//! encodes as `80 80 01` and `16383` as `FF 7F`, so the byte order is `16384 <
+//! 16383`), so inverting the varint bytes does **not** yield descending numeric
+//! order. This prototype therefore uses a **fixed-width 8-byte big-endian**
+//! `commit_ts` with the bytes inverted, which is order-preserving. This is
+//! recorded as a recommended change to `storage-engine.md` in the checkpoint.
+
+use redunt_core::codec::write_uvarint;
+use redunt_core::RecordId;
+
+/// Keyspace prefix: MVCC record versions.
+pub const KS_RECORD: u8 = 0x01;
+/// Keyspace prefix: index entries.
+pub const KS_INDEX: u8 = 0x02;
+/// Keyspace prefix: overflow fragments.
+pub const KS_OVERFLOW: u8 = 0x03;
+/// Keyspace prefix: catalog metadata.
+pub const KS_CATALOG: u8 = 0x04;
+
+/// The shared `(keyspace, table_id, record_id)` prefix of a record's version chain.
+pub fn record_prefix(table_id: u64, id: &RecordId) -> Vec<u8> {
+    let mut key = Vec::with_capacity(1 + 5 + 16);
+    key.push(KS_RECORD);
+    write_uvarint(&mut key, table_id);
+    key.extend_from_slice(id.as_bytes());
+    key
+}
+
+/// The full version-chain key for one `(table_id, record_id, commit_ts)`.
+///
+/// `commit_ts` is stored as inverted big-endian bytes so a forward prefix scan
+/// visits the **newest** version first (see the module note on the spec deviation).
+pub fn record_version_key(table_id: u64, id: &RecordId, commit_ts: u64) -> Vec<u8> {
+    let mut key = record_prefix(table_id, id);
+    for b in commit_ts.to_be_bytes() {
+        key.push(!b);
+    }
+    key
+}
+
+/// The exclusive upper bound for a prefix scan: increments the last non-`0xff` byte.
+///
+/// Returns `None` when the prefix is all `0xff` (i.e. scans to the end).
+pub fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
+    let mut bound = prefix.to_vec();
+    while let Some(last) = bound.last_mut() {
+        if *last == 0xff {
+            bound.pop();
+        } else {
+            *last += 1;
+            return Some(bound);
+        }
+    }
+    None
+}
+
+/// The catalog key for a named entity: `0x04 || varint(entity) || name`.
+pub fn catalog_key(entity: u64, name: &str) -> Vec<u8> {
+    let mut key = Vec::with_capacity(1 + 5 + name.len());
+    key.push(KS_CATALOG);
+    write_uvarint(&mut key, entity);
+    key.extend_from_slice(name.as_bytes());
+    key
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_keys_sort_newest_first() {
+        let id = RecordId::new_v7();
+        let mut keys = [
+            record_version_key(1, &id, 100),
+            record_version_key(1, &id, 300),
+            record_version_key(1, &id, 200),
+        ];
+        keys.sort();
+        // Newest (300) must sort first under an ascending scan.
+        assert!(keys[0] < keys[1] && keys[1] < keys[2]);
+        // And the raw encodings must be descending by numeric commit_ts.
+        let decoded: Vec<u64> = keys
+            .iter()
+            .map(|k| {
+                let raw = &k[k.len() - 8..];
+                let mut be = [0u8; 8];
+                for (i, b) in raw.iter().enumerate() {
+                    be[i] = !*b;
+                }
+                u64::from_be_bytes(be)
+            })
+            .collect();
+        assert_eq!(decoded, vec![300, 200, 100]);
+    }
+
+    #[test]
+    fn prefix_upper_bound_handles_trailing_ff() {
+        assert_eq!(prefix_upper_bound(&[0x01, 0x02]), Some(vec![0x01, 0x03]));
+        assert_eq!(prefix_upper_bound(&[0x01, 0xff]), Some(vec![0x02]));
+        assert_eq!(prefix_upper_bound(&[0xff, 0xff]), None);
+    }
+}

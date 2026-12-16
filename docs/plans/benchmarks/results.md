@@ -1,9 +1,10 @@
 # ReduntDB — Benchmark Results
 
-> ## ⚠ No benchmark results have been produced yet.
-> **Prototypes are not implemented (Phase 0 documentation stage).** Every value cell in the
-> tables below is `pending` or `—`. There are no measured numbers in this file, and none may
-> be added until a real benchmark run produces them.
+> ## Measured results exist for Experiment 1 and Experiment 2 only.
+> The first real run — **record storage (redb vs in-memory) and indexing** — is recorded in
+> **§3** under `ENV-ID env-phase0-2026-12-16-a` (`environment.md`). All other experiment rows
+> below remain `pending` (not run). Nothing in this file is estimated or borrowed from another
+> system; the template tables (§4–§11) still carry `pending`/`—` for every unrun workload.
 
 ## 1. No-fabrication policy
 

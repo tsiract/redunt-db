@@ -1,0 +1,12 @@
+[package]
+name = "redunt-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ReduntDB Phase 0 development harness: the long-lived process `make dev` starts and `make kill` stops. Not a production server (no wire protocol yet)."
+
+[dependencies]
+redunt-core = { path = "../redunt-core" }
+redunt-storage = { path = "../redunt-storage" }
+redunt-index = { path = "../redunt-index" }

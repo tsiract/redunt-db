@@ -1,0 +1,15 @@
+[package]
+name = "redunt-storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ReduntDB storage layer: the StorageEngine trait, an in-memory backend, a redb backend, and the MVCC record store (ADR-001/ADR-005)."
+
+[dependencies]
+redunt-core = { path = "../redunt-core" }
+redb = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

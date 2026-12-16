@@ -1,0 +1,17 @@
+[package]
+name = "redunt-index"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ReduntDB indexing: the canonical order-preserving IndexKey codec plus ordered and hash indexes over the storage substrate (ADR-004)."
+
+[dependencies]
+redunt-core = { path = "../redunt-core" }
+redunt-storage = { path = "../redunt-storage" }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+serde_json = { workspace = true }

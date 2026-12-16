@@ -1,0 +1,51 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/redunt-core",
+    "crates/redunt-storage",
+    "crates/redunt-index",
+    "crates/redunt-server",
+    "crates/redunt-bench",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.92"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/tsiract/redunt-db"
+
+# Minimal, explicitly pinned dependencies (PLAN.md §16). Comparators used by the
+# Phase 0 experiments are added one at a time as evidence requires; heavier C++
+# substrates (RocksDB) are deliberately excluded on this measurement host.
+[workspace.dependencies]
+uuid = { version = "1.11", features = ["v7"] }
+crc32fast = "1.4"
+thiserror = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+redb = "2.4"
+# Benchmark-only deps
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+proptest = "1.5"
+tempfile = "3.13"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# Criterion both expects and needs unwinding panics to report a panicking
+# benchmark, and Cargo ignores `panic` in `[profile.bench]` (the bench profile
+# inherits `release`). `[profile.release]` therefore keeps the default unwind
+# panic strategy for the Phase 0 benchmark harness.
+[profile.bench]
+lto = "thin"
+codegen-units = 1
+
+# Keep build artifacts small on the constrained measurement host (≈2.7 GB free):
+# no debug symbols in the dev profile. Correctness/behaviour is unaffected.
+[profile.dev]
+debug = false
+
+[profile.test]
+debug = false

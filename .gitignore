@@ -1,7 +1,8 @@
 # Rust
 /target
 **/*.rs.bk
-Cargo.lock
+# Cargo.lock IS committed: this workspace ships binaries (redunt-server) and
+# reproducible Phase 0 benchmarks depend on pinned dependency versions.
 
 # Benchmark / experiment artifacts
 /criterion
@@ -14,6 +15,10 @@ Cargo.lock
 *.redb
 *.log
 *.probe.tmp
+
+# Development harness (make dev)
+/.redunt-dev.pid
+/.redunt-dev/
 
 # OS
 .DS_Store

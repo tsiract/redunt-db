@@ -420,14 +420,16 @@ impl<S: StorageEngine> ProjectionEngine<S> {
         for (field_index, field) in def.fields.iter().enumerate() {
             let (child_alias, kind, column) = match &field.origin {
                 FieldOrigin::Count { alias } => (alias.clone(), AggKind::Count, ID_COLUMN),
-                FieldOrigin::Aggregate { func, alias, column } => {
-                    (alias.clone(), agg_kind(*func), *column)
-                }
+                FieldOrigin::Aggregate {
+                    func,
+                    alias,
+                    column,
+                } => (alias.clone(), agg_kind(*func), *column),
                 _ => continue,
             };
-            let child_table = self
-                .source_table(def, &child_alias)?
-                .ok_or_else(|| Error::InvalidDefinition(format!("unknown alias {child_alias:?}")))?;
+            let child_table = self.source_table(def, &child_alias)?.ok_or_else(|| {
+                Error::InvalidDefinition(format!("unknown alias {child_alias:?}"))
+            })?;
             let mut cursor = None;
             loop {
                 let batch = reader.scan_batch(child_table, cursor.as_ref(), BUILD_BATCH)?;
@@ -463,10 +465,7 @@ impl<S: StorageEngine> ProjectionEngine<S> {
             let row = self.build_group_row(def, *group, values, &states, snapshot)?;
             self.upsert_row(&mut wb, def, build.generation, *group, Some(&row))?;
             for (field_index, state) in states.get(group).into_iter().flatten() {
-                wb.put(
-                    self.agg_key(def.id, group, *field_index),
-                    state.encode(),
-                );
+                wb.put(self.agg_key(def.id, group, *field_index), state.encode());
             }
             rows += 1;
             if wb.len() >= BUILD_BATCH {
@@ -587,7 +586,9 @@ impl<S: StorageEngine> ProjectionEngine<S> {
         }
         match def.kind {
             ProjectionKind::Row => self.apply_row_change(def, event, &aliases)?,
-            ProjectionKind::Aggregate { .. } => self.apply_aggregate_change(def, event, &aliases)?,
+            ProjectionKind::Aggregate { .. } => {
+                self.apply_aggregate_change(def, event, &aliases)?
+            }
         }
         Ok(true)
     }
@@ -619,12 +620,17 @@ impl<S: StorageEngine> ProjectionEngine<S> {
                     continue;
                 }
             }
-            let old = self.read_source(event.table_id, &event.record_id, Some(event.commit_ts.saturating_sub(1)))?;
+            let old = self.read_source(
+                event.table_id,
+                &event.record_id,
+                Some(event.commit_ts.saturating_sub(1)),
+            )?;
             let new = self.read_source(event.table_id, &event.record_id, Some(event.commit_ts))?;
             if let Some(v) = old.as_ref().and_then(|r| field_value(r, rel.left.column)) {
                 self.rel_delete(&mut wb, def.id, rel_index, &v, &event.record_id)?;
             }
-            if let Some(Value::Uuid(_)) = new.as_ref().and_then(|r| field_value(r, rel.left.column)) {
+            if let Some(Value::Uuid(_)) = new.as_ref().and_then(|r| field_value(r, rel.left.column))
+            {
                 let v = field_value(new.as_ref().unwrap(), rel.left.column).unwrap();
                 self.rel_insert(&mut wb, def.id, rel_index, &v, &event.record_id)?;
             }
@@ -664,8 +670,7 @@ impl<S: StorageEngine> ProjectionEngine<S> {
                             // the backfill): materialize it from its accumulators.
                             let states = self.load_group_states(def, &group)?;
                             let values = self.group_values(def, &rec)?;
-                            let row =
-                                self.build_group_row(def, group, &values, &states, None)?;
+                            let row = self.build_group_row(def, group, &values, &states, None)?;
                             self.upsert_row(&mut wb, def, gen, group, Some(&row))?;
                         }
                     }
@@ -680,63 +685,105 @@ impl<S: StorageEngine> ProjectionEngine<S> {
             }
 
             // A related child changed: apply true commit-ordered aggregate deltas.
-            let old =
-                self.read_source(event.table_id, &event.record_id, Some(event.commit_ts.saturating_sub(1)))?;
+            //
+            // One event can touch several aggregate fields, and — when the foreign
+            // key moves — two groups. Each `(group, field)` accumulator is therefore
+            // loaded at most once, every delta is applied to it, and only afterwards
+            // is each affected group row rewritten once with all its changed fields
+            // set. Re-reading the committed row per field (and putting a full row
+            // each time) would let the last field clobber the others in the batch.
+            let old = self.read_source(
+                event.table_id,
+                &event.record_id,
+                Some(event.commit_ts.saturating_sub(1)),
+            )?;
             let new = self.read_source(event.table_id, &event.record_id, Some(event.commit_ts))?;
+            // Collect every `(group, field)` delta this event produces. A change can
+            // contribute to several fields (and, on a foreign-key move, two groups),
+            // so we gather them first and combine them below.
+            let mut deltas: Vec<(RecordId, usize, AggKind, Option<Value>, bool)> = Vec::new();
             for (field_index, field) in def.fields.iter().enumerate() {
                 let (kind, column) = match &field.origin {
                     FieldOrigin::Count { alias: a } if a == alias => (AggKind::Count, ID_COLUMN),
-                    FieldOrigin::Aggregate { func, alias: a, column } if a == alias => {
-                        (agg_kind(*func), *column)
-                    }
+                    FieldOrigin::Aggregate {
+                        func,
+                        alias: a,
+                        column,
+                    } if a == alias => (agg_kind(*func), *column),
                     _ => continue,
                 };
                 if let Some(old) = &old {
                     if let Some(group) = self.child_group(def, alias, old, None)? {
-                        let mut state = self.load_agg_state(def.id, &group, field_index, kind)?;
                         let value = match kind {
                             AggKind::Count => None,
                             _ => field_value(old, column),
                         };
-                        state.remove(value.as_ref())?;
-                        wb.put(self.agg_key(def.id, &group, field_index), state.encode());
-                        self.refresh_group_aggregate(&mut wb, def, gen, &group, field_index, &state)?;
+                        deltas.push((group, field_index, kind, value, false));
                     }
                 }
                 if let Some(new) = &new {
                     if let Some(group) = self.child_group(def, alias, new, None)? {
-                        let mut state = self.load_agg_state(def.id, &group, field_index, kind)?;
                         let value = match kind {
                             AggKind::Count => None,
                             _ => field_value(new, column),
                         };
-                        state.add(value.as_ref())?;
-                        wb.put(self.agg_key(def.id, &group, field_index), state.encode());
-                        self.refresh_group_aggregate(&mut wb, def, gen, &group, field_index, &state)?;
+                        deltas.push((group, field_index, kind, value, true));
                     }
                 }
             }
+            // Apply the deltas to a lazily-loaded cache, so a field retracted and
+            // re-added by the same event loads its durable accumulator exactly once.
+            let mut cache: BTreeMap<(RecordId, usize), AggState> = BTreeMap::new();
+            for (group, field_index, kind, value, add) in &deltas {
+                let state = match cache.entry((*group, *field_index)) {
+                    std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(e) => {
+                        e.insert(self.load_agg_state(def.id, group, *field_index, *kind)?)
+                    }
+                };
+                if *add {
+                    state.add(value.as_ref())?;
+                } else {
+                    state.remove(value.as_ref())?;
+                }
+            }
+            self.persist_group_aggregates(&mut wb, def, gen, &cache)?;
         }
         self.engine.commit(wb)?;
         Ok(())
     }
 
-    fn refresh_group_aggregate(
+    /// Persist every updated accumulator and rewrite each affected group row **once**.
+    ///
+    /// Grouping the cached states by group and applying all of that group's changed
+    /// fields in a single [`build_proj_record`] is what keeps concurrent field
+    /// updates within one batch from clobbering one another.
+    fn persist_group_aggregates(
         &self,
         wb: &mut WriteBatch,
         def: &ProjectionDefinition,
         gen: u32,
-        group: &RecordId,
-        field_index: usize,
-        state: &AggState,
+        cache: &BTreeMap<(RecordId, usize), AggState>,
     ) -> Result<()> {
-        let Some(existing) = self.read_proj_row(def, gen, group)? else {
-            return Ok(());
-        };
-        let mut values = existing.fields.clone();
-        set_field_value(&mut values, field_index, state.result())?;
-        let updated = build_proj_record(def, *group, values)?;
-        self.upsert_row(wb, def, gen, *group, Some(&updated))?;
+        let mut by_group: BTreeMap<RecordId, Vec<(usize, Value)>> = BTreeMap::new();
+        for ((group, field_index), state) in cache {
+            wb.put(self.agg_key(def.id, group, *field_index), state.encode());
+            by_group
+                .entry(*group)
+                .or_default()
+                .push((*field_index, state.result()));
+        }
+        for (group, updates) in &by_group {
+            let Some(existing) = self.read_proj_row(def, gen, group)? else {
+                continue;
+            };
+            let mut values = existing.fields.clone();
+            for (field_index, value) in updates {
+                set_field_value(&mut values, *field_index, value.clone())?;
+            }
+            let updated = build_proj_record(def, *group, values)?;
+            self.upsert_row(wb, def, gen, *group, Some(&updated))?;
+        }
         Ok(())
     }
 
@@ -752,43 +799,30 @@ impl<S: StorageEngine> ProjectionEngine<S> {
         if changed_alias == def.anchor {
             return Ok(vec![event.record_id]);
         }
-        let mut path = self
+        // `relation_path` yields hops in anchor -> changed order; walk them in
+        // reverse to travel from the changed source back to the anchor. Each hop's
+        // `forward` flag records whether the original traversal went child
+        // (`relation.left`) -> parent (`relation.right`). Reversed, `forward ==
+        // true` means we are currently on the parent side (so we look children up
+        // through the relation index), and `forward == false` means we are on the
+        // child side (so we read the foreign key to reach the parent).
+        let path = self
             .relation_path(def, &def.anchor, changed_alias)
             .ok_or_else(|| Error::InvalidDefinition("source not connected to anchor".into()))?;
-        path.reverse();
-        // Nodes currently under consideration, as record ids of `current_alias`.
+        let old = self.read_source(
+            event.table_id,
+            &event.record_id,
+            Some(event.commit_ts.saturating_sub(1)),
+        )?;
+        let new = self.read_source(event.table_id, &event.record_id, Some(event.commit_ts))?;
+
         let mut current_alias = changed_alias.to_string();
         let mut nodes: Vec<RecordId> = vec![event.record_id];
-        for hop in path {
+        for hop in path.iter().rev() {
+            let rel = &def.relations[hop.relation];
             let mut next: Vec<RecordId> = Vec::new();
             if hop.forward {
-                // child(this) -> parent: the fk on the current record identifies it.
-                let rel = &def.relations[hop.relation];
-                let old = self.read_source(
-                    event.table_id,
-                    &event.record_id,
-                    Some(event.commit_ts.saturating_sub(1)),
-                )?;
-                let new = self.read_source(event.table_id, &event.record_id, Some(event.commit_ts))?;
-                for node in &nodes {
-                    // For a direct child we can read its current version; for the
-                    // initial node use the event's before/after versions.
-                    let rec = if *node == event.record_id {
-                        new.clone().or_else(|| old.clone())
-                    } else {
-                        self.read_source(self.alias_table(def, &current_alias)?, node, None)?
-                    };
-                    if let Some(rec) = rec {
-                        if let Some(Value::Uuid(u)) = field_value(&rec, rel.left.column) {
-                            let pid = RecordId::from_uuid(u);
-                            if !next.contains(&pid) {
-                                next.push(pid);
-                            }
-                        }
-                    }
-                }
-            } else {
-                // parent(this) -> child: find the children referencing this id.
+                // Parent side: find the children referencing this id.
                 for node in &nodes {
                     for c in self.rel_lookup(def.id, hop.relation, node)? {
                         if !next.contains(&c) {
@@ -796,8 +830,32 @@ impl<S: StorageEngine> ProjectionEngine<S> {
                         }
                     }
                 }
+            } else {
+                // Child side: read the foreign key on each current record.
+                let table = self.alias_table(def, &current_alias)?;
+                for node in &nodes {
+                    // The changed record's before/after versions cover the first
+                    // hop; deeper nodes are read at their current version.
+                    let rec = if *node == event.record_id {
+                        new.clone().or_else(|| old.clone())
+                    } else {
+                        self.read_source(table, node, None)?
+                    };
+                    if let Some(Value::Uuid(u)) =
+                        rec.as_ref().and_then(|r| field_value(r, rel.left.column))
+                    {
+                        let pid = RecordId::from_uuid(u);
+                        if !next.contains(&pid) {
+                            next.push(pid);
+                        }
+                    }
+                }
             }
-            current_alias = hop.to.clone();
+            current_alias = if hop.forward {
+                rel.left.alias.clone()
+            } else {
+                rel.right.alias.clone()
+            };
             nodes = next;
             if nodes.is_empty() {
                 break;
@@ -842,10 +900,9 @@ impl<S: StorageEngine> ProjectionEngine<S> {
         let mut values: Vec<(ColumnId, Value)> = Vec::new();
         for (index, field) in def.fields.iter().enumerate() {
             let value = match &field.origin {
-                FieldOrigin::SourceColumn { .. } => group_values
-                    .get(index)
-                    .cloned()
-                    .unwrap_or(Value::Null),
+                FieldOrigin::SourceColumn { .. } => {
+                    group_values.get(index).cloned().unwrap_or(Value::Null)
+                }
                 FieldOrigin::Count { .. } | FieldOrigin::Aggregate { .. } => states
                     .get(&group)
                     .and_then(|m| m.get(&index))
@@ -963,12 +1020,12 @@ impl<S: StorageEngine> ProjectionEngine<S> {
             }
             FieldOrigin::Const(v) => Ok(v.clone()),
             FieldOrigin::Arithmetic(expr) => eval_expr(expr, computed),
-            FieldOrigin::Count { .. } | FieldOrigin::Aggregate { .. } => Err(
-                Error::InvalidDefinition(format!(
+            FieldOrigin::Count { .. } | FieldOrigin::Aggregate { .. } => {
+                Err(Error::InvalidDefinition(format!(
                     "field {:?} uses an aggregate origin in a row projection",
                     field.name
-                )),
-            ),
+                )))
+            }
         }
     }
 
@@ -1063,7 +1120,14 @@ impl<S: StorageEngine> ProjectionEngine<S> {
     ) -> Result<()> {
         for (local, idx) in def.indexes.iter().enumerate() {
             let key = compose_index_key(def, idx, rec)?;
-            wb.delete(index_entry_key(def.id.0, gen, local as u32, idx.kind, &key, &rec.id));
+            wb.delete(index_entry_key(
+                def.id.0,
+                gen,
+                local as u32,
+                idx.kind,
+                &key,
+                &rec.id,
+            ));
         }
         Ok(())
     }
@@ -1238,12 +1302,7 @@ impl<S: StorageEngine> ProjectionEngine<S> {
     }
 
     /// The join path between two aliases, or `None` if disconnected.
-    fn relation_path(
-        &self,
-        def: &ProjectionDefinition,
-        from: &str,
-        to: &str,
-    ) -> Option<Vec<Hop>> {
+    fn relation_path(&self, def: &ProjectionDefinition, from: &str, to: &str) -> Option<Vec<Hop>> {
         if from == to {
             return Some(Vec::new());
         }
@@ -1504,7 +1563,10 @@ fn compose_index_key(
     let mut key = IndexKey::new();
     for column in &idx.columns {
         let index = def.field_index(column).ok_or_else(|| {
-            Error::InvalidDefinition(format!("index {:?} references unknown field {column:?}", idx.name))
+            Error::InvalidDefinition(format!(
+                "index {:?} references unknown field {column:?}",
+                idx.name
+            ))
         })?;
         let value = rec
             .field(ColumnId(2 + index as u32))
@@ -1534,11 +1596,7 @@ fn index_entry_key(
 }
 
 /// Set the value of the `index`-th output field in a projection record.
-fn set_field_value(
-    values: &mut Vec<(ColumnId, Value)>,
-    index: usize,
-    value: Value,
-) -> Result<()> {
+fn set_field_value(values: &mut Vec<(ColumnId, Value)>, index: usize, value: Value) -> Result<()> {
     let column = ColumnId(2 + index as u32);
     match values.iter_mut().find(|(c, _)| *c == column) {
         Some(slot) => slot.1 = value,
@@ -1652,10 +1710,16 @@ fn num_op(op: char, a: &Value, b: &Value) -> Result<Value> {
         });
     }
     let (ua, sa) = to_frac(a).ok_or_else(|| {
-        Error::Unsupported(format!("arithmetic requires numeric operands, got {:#x}", a.type_tag()))
+        Error::Unsupported(format!(
+            "arithmetic requires numeric operands, got {:#x}",
+            a.type_tag()
+        ))
     })?;
     let (ub, sb) = to_frac(b).ok_or_else(|| {
-        Error::Unsupported(format!("arithmetic requires numeric operands, got {:#x}", b.type_tag()))
+        Error::Unsupported(format!(
+            "arithmetic requires numeric operands, got {:#x}",
+            b.type_tag()
+        ))
     })?;
     let exact = (|| -> Option<Value> {
         match op {
@@ -1685,5 +1749,454 @@ fn num_op(op: char, a: &Value, b: &Value) -> Result<Value> {
         None => float_path().ok_or_else(|| {
             Error::UpdateFailed("arithmetic overflow and no float representation".into())
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::change_feed::ChangeTrackingStore;
+    use crate::definition::{IndexDef, JoinKey};
+    use redunt_core::schema::ColumnType;
+    use redunt_storage::{MemoryStore, RecordStore};
+    use std::thread::sleep;
+    use std::time::Duration;
+
+    const ORDERS: u64 = 10;
+    const USERS: u64 = 20;
+    // Source column ids.
+    const USER_NAME: ColumnId = ColumnId(2);
+    const ORDER_USER: ColumnId = ColumnId(2);
+    const ORDER_AMOUNT: ColumnId = ColumnId(3);
+    // Projection output column ids (positional + 2).
+    const OUT_ORDER_ID: ColumnId = ColumnId(2);
+    const OUT_NAME: ColumnId = ColumnId(3);
+    const OUT_COUNT: ColumnId = ColumnId(3);
+    const OUT_TOTAL: ColumnId = ColumnId(4);
+    const OUT_MIN: ColumnId = ColumnId(5);
+    const OUT_MAX: ColumnId = ColumnId(6);
+
+    type Tracked = ChangeTrackingStore<MemoryStore>;
+
+    fn new_store() -> Tracked {
+        ChangeTrackingStore::new(MemoryStore::new())
+    }
+
+    fn add_user<S: StorageEngine>(users: &RecordStore<S>, name: &str) -> RecordId {
+        users
+            .insert(vec![(USER_NAME, Value::String(name.into()))])
+            .unwrap()
+    }
+
+    fn add_order<S: StorageEngine>(
+        orders: &RecordStore<S>,
+        user: &RecordId,
+        amount: i64,
+    ) -> RecordId {
+        orders
+            .insert(vec![
+                (ORDER_USER, Value::Uuid(user.to_uuid())),
+                (ORDER_AMOUNT, Value::Int(amount)),
+            ])
+            .unwrap()
+    }
+
+    fn max_commit_ts<S: StorageEngine>(stores: &[&RecordStore<S>], ids: &[RecordId]) -> u64 {
+        let mut max = 0u64;
+        for id in ids {
+            for store in stores {
+                if let Some(rec) = store.get(*id).unwrap() {
+                    max = max.max(rec.commit_timestamp);
+                }
+            }
+        }
+        max
+    }
+
+    /// A row projection joining each order to its user's name, with an
+    /// independent index on the joined name.
+    fn order_flat(id: ProjectionId) -> ProjectionDefinition {
+        ProjectionDefinition::builder(id, "order_flat")
+            .unwrap()
+            .kind(ProjectionKind::Row)
+            .anchor("orders")
+            .source("orders", ORDERS)
+            .source("users", USERS)
+            .relation(
+                "orders_user",
+                JoinKey {
+                    alias: "orders".into(),
+                    column: ORDER_USER,
+                },
+                JoinKey {
+                    alias: "users".into(),
+                    column: ID_COLUMN,
+                },
+            )
+            .field(OutputField {
+                name: "order_id".into(),
+                ty: ColumnType::Uuid,
+                nullable: false,
+                origin: FieldOrigin::SourceColumn {
+                    alias: "orders".into(),
+                    column: ID_COLUMN,
+                },
+            })
+            .field(OutputField {
+                name: "customer_name".into(),
+                ty: ColumnType::String,
+                nullable: true,
+                origin: FieldOrigin::SourceColumn {
+                    alias: "users".into(),
+                    column: USER_NAME,
+                },
+            })
+            .primary_key(vec!["order_id".into()])
+            .index(IndexDef {
+                name: "by_name".into(),
+                kind: IndexKind::Ordered,
+                columns: vec!["customer_name".into()],
+            })
+            .build()
+            .unwrap()
+    }
+
+    /// An aggregate projection: one row per user with COUNT/SUM/MIN/MAX over
+    /// their orders.
+    fn order_totals(id: ProjectionId) -> ProjectionDefinition {
+        ProjectionDefinition::builder(id, "order_totals")
+            .unwrap()
+            .kind(ProjectionKind::Aggregate {
+                group_by: vec!["user_id".into()],
+            })
+            .anchor("users")
+            .source("users", USERS)
+            .source("orders", ORDERS)
+            .relation(
+                "orders_user",
+                JoinKey {
+                    alias: "orders".into(),
+                    column: ORDER_USER,
+                },
+                JoinKey {
+                    alias: "users".into(),
+                    column: ID_COLUMN,
+                },
+            )
+            .field(OutputField {
+                name: "user_id".into(),
+                ty: ColumnType::Uuid,
+                nullable: false,
+                origin: FieldOrigin::SourceColumn {
+                    alias: "users".into(),
+                    column: ID_COLUMN,
+                },
+            })
+            .field(OutputField {
+                name: "order_count".into(),
+                ty: ColumnType::Int,
+                nullable: false,
+                origin: FieldOrigin::Count {
+                    alias: "orders".into(),
+                },
+            })
+            .field(OutputField {
+                name: "total".into(),
+                ty: ColumnType::Int,
+                nullable: true,
+                origin: FieldOrigin::Aggregate {
+                    func: AggFunc::Sum,
+                    alias: "orders".into(),
+                    column: ORDER_AMOUNT,
+                },
+            })
+            .field(OutputField {
+                name: "min_amount".into(),
+                ty: ColumnType::Int,
+                nullable: true,
+                origin: FieldOrigin::Aggregate {
+                    func: AggFunc::Min,
+                    alias: "orders".into(),
+                    column: ORDER_AMOUNT,
+                },
+            })
+            .field(OutputField {
+                name: "max_amount".into(),
+                ty: ColumnType::Int,
+                nullable: true,
+                origin: FieldOrigin::Aggregate {
+                    func: AggFunc::Max,
+                    alias: "orders".into(),
+                    column: ORDER_AMOUNT,
+                },
+            })
+            .primary_key(vec!["user_id".into()])
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn row_projection_build_materializes_join() {
+        let store = new_store();
+        let users = RecordStore::new(&store, USERS);
+        let orders = RecordStore::new(&store, ORDERS);
+        let u1 = add_user(&users, "Ada");
+        let u2 = add_user(&users, "Bob");
+        let o1 = add_order(&orders, &u1, 100);
+        let o2 = add_order(&orders, &u2, 200);
+        let build_ts = max_commit_ts(&[&users, &orders], &[u1, u2, o1, o2]);
+
+        let engine = ProjectionEngine::new(&store);
+        let catalog = engine.catalog();
+        let id = catalog.allocate_id().unwrap();
+        catalog.create(&order_flat(id)).unwrap();
+
+        let stats = engine.build(id, build_ts).unwrap();
+        assert_eq!(stats.rows, 2);
+        assert_eq!(stats.snapshot_ts, build_ts);
+
+        let r1 = engine.get_row(id, &o1).unwrap().unwrap();
+        assert_eq!(r1.field(OUT_ORDER_ID), Some(&Value::Uuid(o1.to_uuid())));
+        assert_eq!(r1.field(OUT_NAME), Some(&Value::String("Ada".into())));
+        let r2 = engine.get_row(id, &o2).unwrap().unwrap();
+        assert_eq!(r2.field(OUT_NAME), Some(&Value::String("Bob".into())));
+        assert_eq!(engine.scan_rows(id, 10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn build_is_snapshot_consistent_then_catches_up() {
+        let store = new_store();
+        let users = RecordStore::new(&store, USERS);
+        let orders = RecordStore::new(&store, ORDERS);
+        let u1 = add_user(&users, "Ada");
+        let o1 = add_order(&orders, &u1, 100);
+        let build_ts = max_commit_ts(&[&users, &orders], &[u1, o1]);
+
+        let engine = ProjectionEngine::new(&store);
+        let catalog = engine.catalog();
+        let id = catalog.allocate_id().unwrap();
+        catalog.create(&order_flat(id)).unwrap();
+
+        // An order committing after the snapshot must not appear in the build.
+        sleep(Duration::from_millis(2));
+        let o2 = add_order(&orders, &u1, 200);
+        engine.build(id, build_ts).unwrap();
+        assert_eq!(engine.scan_rows(id, 10).unwrap().len(), 1);
+        assert!(engine.get_row(id, &o2).unwrap().is_none());
+
+        // Maintenance catches it up from the watermark.
+        let outcome = engine.maintain(id, 100).unwrap();
+        assert_eq!(outcome.applied, 1);
+        assert_eq!(engine.scan_rows(id, 10).unwrap().len(), 2);
+        assert!(engine.get_row(id, &o2).unwrap().is_some());
+        assert_eq!(
+            engine.get_row(id, &o1).unwrap().unwrap().field(OUT_NAME),
+            Some(&Value::String("Ada".into()))
+        );
+    }
+
+    #[test]
+    fn incremental_maintenance_applies_committed_changes() {
+        let store = new_store();
+        let users = RecordStore::new(&store, USERS);
+        let orders = RecordStore::new(&store, ORDERS);
+        let u1 = add_user(&users, "Ada");
+        let u2 = add_user(&users, "Bob");
+        let o1 = add_order(&orders, &u1, 100);
+        let o2 = add_order(&orders, &u2, 200);
+        let build_ts = max_commit_ts(&[&users, &orders], &[u1, u2, o1, o2]);
+
+        let engine = ProjectionEngine::new(&store);
+        let catalog = engine.catalog();
+        let id = catalog.allocate_id().unwrap();
+        catalog.create(&order_flat(id)).unwrap();
+        engine.build(id, build_ts).unwrap();
+
+        // Insert a new anchor row.
+        sleep(Duration::from_millis(2));
+        let o3 = add_order(&orders, &u1, 300);
+        engine.maintain(id, 100).unwrap();
+        assert_eq!(
+            engine.get_row(id, &o3).unwrap().unwrap().field(OUT_NAME),
+            Some(&Value::String("Ada".into()))
+        );
+
+        // Update the anchor's foreign key: o3 moves from Ada to Bob.
+        orders
+            .update(
+                o3,
+                vec![
+                    (ORDER_USER, Value::Uuid(u2.to_uuid())),
+                    (ORDER_AMOUNT, Value::Int(300)),
+                ],
+            )
+            .unwrap();
+        engine.maintain(id, 100).unwrap();
+        assert_eq!(
+            engine.get_row(id, &o3).unwrap().unwrap().field(OUT_NAME),
+            Some(&Value::String("Bob".into()))
+        );
+
+        // Change the PARENT: renaming Bob refreshes every joined row.
+        users
+            .update(u2, vec![(USER_NAME, Value::String("Bob R.".into()))])
+            .unwrap();
+        engine.maintain(id, 100).unwrap();
+        for oid in [&o2, &o3] {
+            assert_eq!(
+                engine.get_row(id, oid).unwrap().unwrap().field(OUT_NAME),
+                Some(&Value::String("Bob R.".into()))
+            );
+        }
+
+        // Delete an anchor row retracts it from the projection.
+        orders.delete(o2).unwrap();
+        engine.maintain(id, 100).unwrap();
+        assert!(engine.get_row(id, &o2).unwrap().is_none());
+    }
+
+    #[test]
+    fn independent_index_follows_updates() {
+        let store = new_store();
+        let users = RecordStore::new(&store, USERS);
+        let orders = RecordStore::new(&store, ORDERS);
+        let u1 = add_user(&users, "Ada");
+        let u2 = add_user(&users, "Bob");
+        let o1 = add_order(&orders, &u1, 100);
+        let o2 = add_order(&orders, &u2, 200);
+        let build_ts = max_commit_ts(&[&users, &orders], &[u1, u2, o1, o2]);
+
+        let engine = ProjectionEngine::new(&store);
+        let catalog = engine.catalog();
+        let id = catalog.allocate_id().unwrap();
+        catalog.create(&order_flat(id)).unwrap();
+        engine.build(id, build_ts).unwrap();
+
+        assert_eq!(
+            engine
+                .index_lookup(id, "by_name", &[Value::String("Ada".into())])
+                .unwrap(),
+            vec![o1]
+        );
+        assert_eq!(
+            engine
+                .index_lookup(id, "by_name", &[Value::String("Bob".into())])
+                .unwrap(),
+            vec![o2]
+        );
+
+        // Renaming the parent moves the row's index entry.
+        sleep(Duration::from_millis(2));
+        users
+            .update(u1, vec![(USER_NAME, Value::String("Zed".into()))])
+            .unwrap();
+        engine.maintain(id, 100).unwrap();
+        assert!(engine
+            .index_lookup(id, "by_name", &[Value::String("Ada".into())])
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            engine
+                .index_lookup(id, "by_name", &[Value::String("Zed".into())])
+                .unwrap(),
+            vec![o1]
+        );
+    }
+
+    #[test]
+    fn aggregate_projection_maintains_count_sum_min_max() {
+        let store = new_store();
+        let users = RecordStore::new(&store, USERS);
+        let orders = RecordStore::new(&store, ORDERS);
+        let u1 = add_user(&users, "Ada");
+        let u2 = add_user(&users, "Bob");
+        let o1 = add_order(&orders, &u1, 100);
+        let o2 = add_order(&orders, &u1, 300);
+        let o3 = add_order(&orders, &u2, 200);
+        let build_ts = max_commit_ts(&[&users, &orders], &[u1, u2, o1, o2, o3]);
+
+        let engine = ProjectionEngine::new(&store);
+        let catalog = engine.catalog();
+        let id = catalog.allocate_id().unwrap();
+        catalog.create(&order_totals(id)).unwrap();
+        engine.build(id, build_ts).unwrap();
+
+        let u1_row = engine.get_row(id, &u1).unwrap().unwrap();
+        assert_eq!(u1_row.field(OUT_COUNT), Some(&Value::Int(2)));
+        assert_eq!(u1_row.field(OUT_TOTAL), Some(&Value::Int(400)));
+        assert_eq!(u1_row.field(OUT_MIN), Some(&Value::Int(100)));
+        assert_eq!(u1_row.field(OUT_MAX), Some(&Value::Int(300)));
+        let u2_row = engine.get_row(id, &u2).unwrap().unwrap();
+        assert_eq!(u2_row.field(OUT_COUNT), Some(&Value::Int(1)));
+        assert_eq!(u2_row.field(OUT_TOTAL), Some(&Value::Int(200)));
+
+        // A new child row moves count/sum/max.
+        sleep(Duration::from_millis(2));
+        let o4 = add_order(&orders, &u1, 500);
+        engine.maintain(id, 100).unwrap();
+        let u1_row = engine.get_row(id, &u1).unwrap().unwrap();
+        assert_eq!(u1_row.field(OUT_COUNT), Some(&Value::Int(3)));
+        assert_eq!(u1_row.field(OUT_TOTAL), Some(&Value::Int(900)));
+        assert_eq!(u1_row.field(OUT_MAX), Some(&Value::Int(500)));
+
+        // Deleting the extremum recovers the next maximum from the multiset.
+        orders.delete(o4).unwrap();
+        engine.maintain(id, 100).unwrap();
+        let u1_row = engine.get_row(id, &u1).unwrap().unwrap();
+        assert_eq!(u1_row.field(OUT_COUNT), Some(&Value::Int(2)));
+        assert_eq!(u1_row.field(OUT_TOTAL), Some(&Value::Int(400)));
+        assert_eq!(u1_row.field(OUT_MAX), Some(&Value::Int(300)));
+
+        // Updating a child value adjusts sum/min/max.
+        orders
+            .update(
+                o3,
+                vec![
+                    (ORDER_USER, Value::Uuid(u2.to_uuid())),
+                    (ORDER_AMOUNT, Value::Int(50)),
+                ],
+            )
+            .unwrap();
+        engine.maintain(id, 100).unwrap();
+        let u2_row = engine.get_row(id, &u2).unwrap().unwrap();
+        assert_eq!(u2_row.field(OUT_TOTAL), Some(&Value::Int(50)));
+        assert_eq!(u2_row.field(OUT_MIN), Some(&Value::Int(50)));
+        assert_eq!(u2_row.field(OUT_MAX), Some(&Value::Int(50)));
+    }
+
+    #[test]
+    fn state_guards_and_idempotent_re_maintenance() {
+        let store = new_store();
+        let users = RecordStore::new(&store, USERS);
+        let orders = RecordStore::new(&store, ORDERS);
+        let u1 = add_user(&users, "Ada");
+        let o1 = add_order(&orders, &u1, 100);
+        let build_ts = max_commit_ts(&[&users, &orders], &[u1, o1]);
+
+        let engine = ProjectionEngine::new(&store);
+        let catalog = engine.catalog();
+        let id = catalog.allocate_id().unwrap();
+        catalog.create(&order_flat(id)).unwrap();
+
+        // Before the build the projection is neither readable nor maintainable.
+        assert!(engine.scan_rows(id, 10).is_err());
+        assert!(engine.maintain(id, 10).is_err());
+
+        engine.build(id, build_ts).unwrap();
+
+        // A second backfill is rejected once the projection is READY.
+        assert!(engine.build(id, build_ts).is_err());
+
+        // Re-running maintenance with no new changes is a no-op.
+        let first = engine.maintain(id, 100).unwrap();
+        assert_eq!(first.applied, 0);
+        assert!(first.exhausted);
+        assert_eq!(engine.maintain(id, 100).unwrap().applied, 0);
+
+        // Lag metadata reflects the published watermark.
+        let lag = engine.lag(id).unwrap();
+        assert_eq!(lag.last_applied_source_commit, build_ts);
+        assert_eq!(lag.pending_changes, 0);
+        assert_eq!(lag.failed_update_count, 0);
     }
 }

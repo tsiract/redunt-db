@@ -45,10 +45,7 @@ impl ProjectionName {
                 )))
             }
         }
-        if !name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-        {
+        if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return Err(Error::InvalidDefinition(format!(
                 "projection name {name:?} may only contain [A-Za-z0-9_]"
             )));
@@ -308,12 +305,7 @@ impl ProjectionDefinitionBuilder {
     }
 
     /// Add an equi-join relation (`left = right`).
-    pub fn relation(
-        mut self,
-        name: impl Into<String>,
-        left: JoinKey,
-        right: JoinKey,
-    ) -> Self {
+    pub fn relation(mut self, name: impl Into<String>, left: JoinKey, right: JoinKey) -> Self {
         self.relations.push(Relation {
             name: name.into(),
             left,
@@ -388,7 +380,10 @@ fn builder_new(
 
 impl ProjectionDefinition {
     /// A builder for a fresh definition (`version = 1`).
-    pub fn builder(id: ProjectionId, name: impl Into<String>) -> Result<ProjectionDefinitionBuilder> {
+    pub fn builder(
+        id: ProjectionId,
+        name: impl Into<String>,
+    ) -> Result<ProjectionDefinitionBuilder> {
         ProjectionDefinitionBuilder::new(id, name)
     }
 
@@ -471,7 +466,11 @@ impl ProjectionDefinition {
                         });
                     }
                 }
-                FieldOrigin::Aggregate { func, alias, column } => {
+                FieldOrigin::Aggregate {
+                    func,
+                    alias,
+                    column,
+                } => {
                     if let Some(src) = self.source(alias) {
                         out.push(LineageEntry {
                             destination: f.name.clone(),
@@ -576,9 +575,11 @@ impl ProjectionDefinition {
         }
         let mut pk_seen = std::collections::BTreeSet::new();
         for col in &self.primary_key {
-            let field = self
-                .field(col)
-                .ok_or_else(|| Error::InvalidDefinition(format!("primary key field {col:?} is not an output field")))?;
+            let field = self.field(col).ok_or_else(|| {
+                Error::InvalidDefinition(format!(
+                    "primary key field {col:?} is not an output field"
+                ))
+            })?;
             if field.nullable {
                 return Err(Error::InvalidDefinition(format!(
                     "primary key field {col:?} must be NOT NULL"
@@ -621,8 +622,7 @@ impl ProjectionDefinition {
                 return Err(Error::Unsupported(format!(
                     "relation {:?} must join to the right source's id column (column {}); \
                      non-id join targets are out of M4 scope",
-                    r.name,
-                    ID_COLUMN.0
+                    r.name, ID_COLUMN.0
                 )));
             }
         }
@@ -655,7 +655,9 @@ impl ProjectionDefinition {
                 }
                 for g in group_by {
                     let field = self.field(g).ok_or_else(|| {
-                        Error::InvalidDefinition(format!("group-by field {g:?} is not an output field"))
+                        Error::InvalidDefinition(format!(
+                            "group-by field {g:?} is not an output field"
+                        ))
                     })?;
                     let FieldOrigin::SourceColumn { alias, .. } = &field.origin else {
                         return Err(Error::InvalidDefinition(format!(
@@ -692,7 +694,10 @@ impl ProjectionDefinition {
                                             f.name
                                         ))
                                     })?;
-                                    if !matches!(dep.origin, FieldOrigin::Aggregate { .. } | FieldOrigin::Count { .. }) {
+                                    if !matches!(
+                                        dep.origin,
+                                        FieldOrigin::Aggregate { .. } | FieldOrigin::Count { .. }
+                                    ) {
                                         return Err(Error::InvalidDefinition(format!(
                                             "expression field {:?} references non-aggregate field {r:?} that is not a group key",
                                             f.name
@@ -773,16 +778,17 @@ impl ProjectionDefinition {
     }
 
     fn related_directly(&self, a: &str, b: &str) -> bool {
-        self.relations
-            .iter()
-            .any(|r| (r.left.alias == a && r.right.alias == b) || (r.left.alias == b && r.right.alias == a))
+        self.relations.iter().any(|r| {
+            (r.left.alias == a && r.right.alias == b) || (r.left.alias == b && r.right.alias == a)
+        })
     }
 
     /// Every source must be reachable from the anchor, and the relation graph must
     /// be acyclic (a join tree/forest rooted at the anchor).
     fn validate_connected_acyclic(&self) -> Result<()> {
         // Undirected adjacency.
-        let mut adj: std::collections::BTreeMap<&str, Vec<&str>> = std::collections::BTreeMap::new();
+        let mut adj: std::collections::BTreeMap<&str, Vec<&str>> =
+            std::collections::BTreeMap::new();
         for s in &self.sources {
             adj.entry(s.alias.as_str()).or_default();
         }
@@ -951,11 +957,7 @@ impl ProjectionDefinition {
                 alias: r.string()?,
                 column: ColumnId(r.u32()?),
             };
-            relations.push(Relation {
-                name,
-                left,
-                right,
-            });
+            relations.push(Relation { name, left, right });
         }
         let n_fields = r.varint()? as usize;
         let mut fields = Vec::with_capacity(n_fields);
@@ -1060,7 +1062,11 @@ fn encode_origin(w: &mut Writer, origin: &FieldOrigin) {
             w.u8(3);
             w.str(alias);
         }
-        FieldOrigin::Aggregate { func, alias, column } => {
+        FieldOrigin::Aggregate {
+            func,
+            alias,
+            column,
+        } => {
             w.u8(4);
             w.u8(match func {
                 AggFunc::Sum => 0,

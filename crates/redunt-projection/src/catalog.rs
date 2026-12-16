@@ -159,7 +159,11 @@ impl<S: StorageEngine> ProjectionCatalog<S> {
                 def.version
             )));
         }
-        if self.engine.get(&storage::catalog_current_key(def.id.0))?.is_some() {
+        if self
+            .engine
+            .get(&storage::catalog_current_key(def.id.0))?
+            .is_some()
+        {
             return Err(Error::AlreadyExists(format!("projection id {}", def.id)));
         }
         if self
@@ -178,9 +182,18 @@ impl<S: StorageEngine> ProjectionCatalog<S> {
             storage::catalog_def_key(def.id.0, def.version),
             def.encode(),
         );
-        batch.put(storage::catalog_current_key(def.id.0), def.version.to_be_bytes().to_vec());
-        batch.put(storage::catalog_name_key(def.name.as_str()), def.id.0.to_be_bytes().to_vec());
-        batch.put(storage::catalog_list_key(def.id.0), def.id.0.to_be_bytes().to_vec());
+        batch.put(
+            storage::catalog_current_key(def.id.0),
+            def.version.to_be_bytes().to_vec(),
+        );
+        batch.put(
+            storage::catalog_name_key(def.name.as_str()),
+            def.id.0.to_be_bytes().to_vec(),
+        );
+        batch.put(
+            storage::catalog_list_key(def.id.0),
+            def.id.0.to_be_bytes().to_vec(),
+        );
         batch.put(
             storage::state_lifecycle_key(def.id.0),
             encode_lifecycle(ProjectionState::Defined, None, now, now),
@@ -205,8 +218,14 @@ impl<S: StorageEngine> ProjectionCatalog<S> {
         def.validate()?;
         let now = now_micros();
         let mut batch = WriteBatch::new();
-        batch.put(storage::catalog_def_key(def.id.0, def.version), def.encode());
-        batch.put(storage::catalog_current_key(def.id.0), def.version.to_be_bytes().to_vec());
+        batch.put(
+            storage::catalog_def_key(def.id.0, def.version),
+            def.encode(),
+        );
+        batch.put(
+            storage::catalog_current_key(def.id.0),
+            def.version.to_be_bytes().to_vec(),
+        );
         batch.put(
             storage::state_lifecycle_key(def.id.0),
             encode_lifecycle(
@@ -317,7 +336,10 @@ impl<S: StorageEngine> ProjectionCatalog<S> {
 
     /// Whether a projection exists.
     pub fn contains(&self, id: ProjectionId) -> Result<bool> {
-        Ok(self.engine.get(&storage::catalog_current_key(id.0))?.is_some())
+        Ok(self
+            .engine
+            .get(&storage::catalog_current_key(id.0))?
+            .is_some())
     }
 
     /// Delete a projection and all of its catalog, lifecycle, watermark and
@@ -335,7 +357,10 @@ impl<S: StorageEngine> ProjectionCatalog<S> {
         // All definition versions.
         let prefix = storage::catalog_def_prefix(id.0);
         if let Some(end) = prefix_upper_bound(&prefix) {
-            for (key, _) in self.engine.scan(&RangeSpec::bounded(prefix, end, usize::MAX))? {
+            for (key, _) in self
+                .engine
+                .scan(&RangeSpec::bounded(prefix, end, usize::MAX))?
+            {
                 batch.delete(key);
             }
         }
@@ -349,14 +374,19 @@ impl<S: StorageEngine> ProjectionCatalog<S> {
             .get(&storage::catalog_current_key(id.0))?
             .ok_or_else(|| Error::NotFound(format!("projection {id}")))?;
         if bytes.len() != 4 {
-            return Err(Error::Corrupt(format!("current version for {id} is not be32")));
+            return Err(Error::Corrupt(format!(
+                "current version for {id} is not be32"
+            )));
         }
         let mut a = [0u8; 4];
         a.copy_from_slice(&bytes);
         Ok(u32::from_be_bytes(a))
     }
 
-    fn read_lifecycle(&self, id: ProjectionId) -> Result<(ProjectionState, Option<String>, i64, i64)> {
+    fn read_lifecycle(
+        &self,
+        id: ProjectionId,
+    ) -> Result<(ProjectionState, Option<String>, i64, i64)> {
         let bytes = self
             .engine
             .get(&storage::state_lifecycle_key(id.0))?
@@ -369,7 +399,11 @@ impl<S: StorageEngine> ProjectionCatalog<S> {
         r.finish()?;
         Ok((
             state,
-            if detail.is_empty() { None } else { Some(detail) },
+            if detail.is_empty() {
+                None
+            } else {
+                Some(detail)
+            },
             created_at,
             updated_at,
         ))
@@ -439,7 +473,9 @@ mod tests {
 
         let entry = cat.set_state(id, ProjectionState::Building, None).unwrap();
         assert_eq!(entry.state, ProjectionState::Building);
-        let entry = cat.set_state(id, ProjectionState::Ready, Some("done")).unwrap();
+        let entry = cat
+            .set_state(id, ProjectionState::Ready, Some("done"))
+            .unwrap();
         assert_eq!(entry.state, ProjectionState::Ready);
         assert_eq!(entry.state_detail.as_deref(), Some("done"));
 

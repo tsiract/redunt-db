@@ -225,9 +225,15 @@ mod tests {
     #[test]
     fn keyspaces_are_distinct() {
         assert_eq!(catalog_def_key(1, 1)[0], KS_PROJ_CATALOG);
-        assert_eq!(proj_record_key(1, 0, &RecordId::from_bytes([0; 16]))[0], KS_PROJ_RECORD);
+        assert_eq!(
+            proj_record_key(1, 0, &RecordId::from_bytes([0; 16]))[0],
+            KS_PROJ_RECORD
+        );
         assert_eq!(proj_index_prefix(1, 0, 0)[0], KS_PROJ_INDEX);
         assert_eq!(state_watermark_key(1)[0], KS_PROJ_STATE);
-        assert_eq!(change_key(1, 1, &RecordId::from_bytes([0; 16]))[0], KS_PROJ_CHANGE);
+        assert_eq!(
+            change_key(1, 1, &RecordId::from_bytes([0; 16]))[0],
+            KS_PROJ_CHANGE
+        );
     }
 }

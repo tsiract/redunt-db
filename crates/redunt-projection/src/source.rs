@@ -175,8 +175,8 @@ pub fn uuid_field(record: &Record, column: ColumnId) -> Option<RecordId> {
 mod tests {
     use super::*;
     use redunt_core::schema::ColumnId;
-    use redunt_storage::RecordStore;
     use redunt_storage::MemoryStore;
+    use redunt_storage::RecordStore;
 
     fn fields(name: &str, age: i64) -> Vec<(ColumnId, Value)> {
         vec![
@@ -200,7 +200,11 @@ mod tests {
         );
         // As of the first version, age must still be 1.
         assert_eq!(
-            reader.at(7, &id, first_ts).unwrap().unwrap().field(ColumnId(3)),
+            reader
+                .at(7, &id, first_ts)
+                .unwrap()
+                .unwrap()
+                .field(ColumnId(3)),
             Some(&Value::Int(1))
         );
     }

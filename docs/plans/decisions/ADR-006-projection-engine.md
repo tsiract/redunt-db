@@ -184,6 +184,40 @@ materialization.
 failure surfaces operators must monitor; rebuild tooling required; aggregates limited to
 decomposable functions.
 
+## Research re-validation (2026-12-17)
+
+A competitive re-validation
+(`docs/plans/reports/phase0-proposal-challenges.md` Q11, recommendation **REC-9**) challenged the
+design's central promise — that the database **never reports a projection as current while it is
+stale** (`PLAN.md` §5.5; §Decision 6). Materialize's "never claim fresher than the frontier" rule
+and the general freshness-vs-latency trade-off were the reference points. The re-validation
+found the M4 engine's *mechanism* (a durable watermark as the idempotency key, one committed
+change per maintenance commit, atomic watermark advance) sound, but noted that the "never
+current while stale" property was **not itself under test** — an untested guarantee is a claim,
+not a property.
+
+**Outcome — REC-9 adopted (code-only, implemented).** A test
+`never_reported_current_while_stale` in `crates/redunt-projection/src/engine.rs` now asserts the
+invariant directly: after a build, a source write that has not yet been maintained leaves
+`pending_changes > 0`, the new row is **absent** from the projection, and `lag.last_applied_source_commit`
+is unchanged; only after `maintain` does `pending_changes` return to `0` and the applied commit
+advance to (and past) the new write. This makes Decision 6 and the lag-metadata surface
+(§Operational Implications) verifiable rather than assumed.
+
+Two further correctness facts were established during the same re-validation and are covered by
+the M4 test harness in `engine.rs`:
+
+- **Commit-ordered, idempotent application.** Re-running `maintain` at or below the watermark
+  re-applies nothing (`state_guards_and_idempotent_re_maintenance`).
+- **Incremental aggregate correctness across Child-side edits.** Per-field aggregate deltas
+  (`COUNT`/`SUM`/`MIN`/`MAX`) are accumulated for the whole affected group and persisted in a
+  single row rewrite, so a multi-aggregate child change cannot clobber an earlier field's update
+  (`aggregate_projection_maintains_count_sum_min_max`).
+
+No design decision changed; REC-9 **strengthens** the existing freshness contract with a
+regression test. The benchmark recommendations (fan-out / lag, REC-4/REC-5) remain open
+experiments per §Revisit Triggers.
+
 ## References
 
 - ReduntDB `docs/plans/architecture/reduntdb-overview.md` §3.3 (ADR-006, canonical).

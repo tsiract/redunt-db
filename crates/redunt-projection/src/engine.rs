@@ -2199,4 +2199,51 @@ mod tests {
         assert_eq!(lag.pending_changes, 0);
         assert_eq!(lag.failed_update_count, 0);
     }
+
+    /// REC-9 (competitive-research re-validation): a projection is **never reported
+    /// current while it is stale**. Before maintenance the lag surface exposes the
+    /// outstanding source commit (`pending_changes > 0`, watermark behind source);
+    /// after maintenance it reports current (`pending_changes == 0`) and the row
+    /// matches the source. The ATOMIC-mode "abort the source if the delta cannot
+    /// commit" half of REC-9 needs the source-commit hook, which is out of M4 scope
+    /// and tracked as deferred in `TASKS.md`.
+    #[test]
+    fn never_reported_current_while_stale() {
+        let store = new_store();
+        let users = RecordStore::new(&store, USERS);
+        let orders = RecordStore::new(&store, ORDERS);
+        let u1 = add_user(&users, "Ada");
+        let o1 = add_order(&orders, &u1, 100);
+        let build_ts = max_commit_ts(&[&users, &orders], &[u1, o1]);
+
+        let engine = ProjectionEngine::new(&store);
+        let catalog = engine.catalog();
+        let id = catalog.allocate_id().unwrap();
+        catalog.create(&order_flat(id)).unwrap();
+        engine.build(id, build_ts).unwrap();
+
+        // Freshly built: current, nothing pending.
+        let lag = engine.lag(id).unwrap();
+        assert_eq!(lag.last_applied_source_commit, build_ts);
+        assert_eq!(lag.pending_changes, 0);
+
+        // A source commit lands but maintenance has not run: the projection must
+        // advertise the gap rather than pretend the new row is present.
+        sleep(Duration::from_millis(2));
+        let o2 = add_order(&orders, &u1, 200);
+        let lag = engine.lag(id).unwrap();
+        assert_eq!(lag.pending_changes, 1);
+        assert!(engine.get_row(id, &o2).unwrap().is_none());
+
+        // After maintenance it is current again and the row is materialized.
+        let outcome = engine.maintain(id, 100).unwrap();
+        assert_eq!(outcome.applied, 1);
+        let lag = engine.lag(id).unwrap();
+        assert_eq!(lag.pending_changes, 0);
+        assert!(lag.last_applied_source_commit > build_ts);
+        assert_eq!(
+            engine.get_row(id, &o2).unwrap().unwrap().field(OUT_NAME),
+            Some(&Value::String("Ada".into()))
+        );
+    }
 }

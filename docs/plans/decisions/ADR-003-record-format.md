@@ -172,6 +172,31 @@ versioning must be handled carefully (a wrong skip rule silently corrupts); over
 out-of-line reclaim responsibility; the precise layout is not yet frozen, so Phase 1 must treat
 format v1 as revisable.
 
+## Research re-validation (2026-12-17)
+
+A competitive re-validation
+(`docs/plans/reports/phase0-proposal-challenges.md` Q1, recommendation **REC-1**) challenged the
+claim that "a decoder can silently misattribute a field" — the same failure mode SQLite's and
+PostgreSQL's storage formats guard against with per-record structure + checksums. The
+re-validation established that the format's **structural guarantee is only as strong as its
+test coverage**, and that the trailing CRC32 must be proven to *reject* corruption rather than
+merely be present.
+
+**Outcome — REC-1 adopted (code-only, implemented).** Property tests in
+`crates/redunt-core/src/record.rs` (`mod prop_tests`) now prove, by exhaustive random search,
+the three invariants this ADR relies on:
+
+- `record_roundtrips_without_field_drift` — encode → decode is lossless and **no field is
+  misattributed** across column ids;
+- `any_body_corruption_is_rejected` — flipping any single body byte always yields a decode
+  **error** (the CRC genuinely guards, it is not cosmetic);
+- `truncation_is_rejected` — a truncated buffer never decodes.
+
+This **strengthens** the "trailing CRC32 detects corruption/torn reads" decision (§Decision 4)
+from an assertion into a verified property; no layout changed. The open tunables
+(overflow threshold, null-bitmap, CRC32 vs CRC32C/xxHash, varint vs fixed `commit_timestamp`),
+and the Experiment-1 measurements, remain open and are unaffected.
+
 ## References
 
 - RFC 9562 — *UUIDs* (UUIDv7), for the fixed 16-byte `record_id`. https://www.rfc-editor.org/rfc/rfc9562

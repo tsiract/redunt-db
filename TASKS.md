@@ -3,9 +3,18 @@
 Legend: `[x]` done · `[~]` in progress · `[ ]` todo · `[!]` blocked.
 Scope note: the earlier "documentation first" directive is **superseded**. Documentation is
 complete; a Phase 0 **execution** directive authorized the Rust prototypes, which have now
-started — M1 (record storage), M2 (indexing), and **M3 (single-node transactions + crash
-recovery)** are implemented; M3 is measured. Later milestones (projections, query,
-partitioning, replication) are still not started.
+started — M1 (record storage), M2 (indexing), **M3 (single-node transactions + crash
+recovery)**, and **M4 (physical projection engine — M4.1–M4.5)** are implemented; M3 is
+measured. Later milestones (query-backed fields, concurrency, partitioning, replication) are
+still not started.
+
+A 2026-12-17 **competitive-research re-validation** (delivered as
+`docs/plans/reports/phase0-competitive-reassessment.md` and
+`docs/plans/reports/phase0-proposal-challenges.md`) challenged every ReduntDB proposal against
+PostgreSQL/MongoDB/CockroachDB/ScyllaDB/Cassandra/FoundationDB/TiDB/RocksDB/SQLite et al. Its
+findings feed the milestone work: the code-only recommendations (REC-1 record-format
+properties, REC-9 projection staleness correctness) are implemented with the code they
+protect; the benchmark recommendations (REC-3/4/5/6) remain open experiments.
 
 ## A. Research (Deliverable A — §3 systems + §3.8 additional systems)
 
@@ -85,7 +94,7 @@ Cross-system synthesis:
 - [x] `docs/plans/benchmarks/results.md` (Exp1 storage + codec, Exp2 indexing, **Exp3 transactions/WAL** measured — §3–§6; Exp4–Exp7 pending)
 - [x] `docs/plans/benchmarks/conclusions.md` (findings F1–F7 + limitations recorded; remaining questions pending)
 
-## F. Prototype implementation (Deliverable C — code portion) — IN PROGRESS (M1 + M2 + Phase 0.2 + M3 done)
+## F. Prototype implementation (Deliverable C — code portion) — IN PROGRESS (M1 + M2 + Phase 0.2 + M3 + M4 done)
 
 - [x] Scaffold Rust workspace (`Cargo.toml`, `Cargo.lock`, `crates/`, `rust-toolchain.toml`)
 - [x] `Makefile` with `dev`, `kill`, `check`, `test`, `bench`, `clean` (active; no docs-stage no-ops)
@@ -93,6 +102,7 @@ Cross-system synthesis:
 - [x] `redunt-storage` (engine trait, keyspace, record store, in-memory + redb substrate)
 - [x] `redunt-index` (canonical order-preserving `IndexKey`, ordered + hash indexes)
 - [x] `redunt-tx` (WAL + MVCC record versions + OCC transactions) — **M3**
+- [x] `redunt-projection` (durable catalog, declarative definitions, snapshot backfill, incremental maintenance, incremental aggregates) — **M4**
 - [x] `redunt-server` (binary; Phase 0 dev harness behind `make dev`; no wire protocol yet)
 - [x] `benches/` (Criterion) — `record_codec`, `index_lookup`, `storage_compare` (vs in-memory, redb, Fjall, SQLite), `transactions` (M3)
 - [x] `make check` green end-to-end (fmt + clippy `-D warnings` + build + tests)
@@ -142,11 +152,49 @@ Delivered in the new `redunt-tx` crate (`crates/redunt-tx`); single-node, scopes
 - [ ] **Deferred (out of scope):** garbage collection / version reclamation; group commit;
   serializable isolation; distributed commit (scopes 4–5)
 
+### F.3 M4 — physical projection engine
+
+Delivered in `crates/redunt-projection` (six modules: `catalog`, `definition`, `storage`,
+`source`, `change_feed`, `engine`, plus `aggregate`/`codec`/`error`). Scope is the *bounded*
+operator set (`projection-engine.md` §3, ADR-006); the whole engine is not claimed.
+
+- [x] **M4.1 — durable versioned typed catalog** (`catalog.rs`, `storage.rs`): `ProjectionCatalog`
+  with monotonic id allocation, definition versioning, lifecycle states
+  (`Defined → Building → Ready / Failed`) and validated transitions; own key spaces
+  (`KS_PROJ_CATALOG`/`_RECORD`/`_INDEX`/`_STATE`/`_CHANGE`).
+- [x] **M4.2 — typed declarative definitions** (`definition.rs`): `ProjectionDefinition`
+  (kind, anchor, sources, relations, typed output fields, primary key, indexes) with
+  `FieldOrigin::{SourceColumn, Count, Aggregate, Const, Arithmetic}`, builder + full
+  `validate()` (join tree, nullability, cycles, lineage) and a canonical `encode`/`decode`.
+- [x] **M4.3 — snapshot backfill + physical materialization** (`engine.rs` `build`,
+  `source.rs`): one captured `snapshot_ts` (consistent snapshot), bounded `BUILD_BATCH` scans
+  with a durable resume cursor, **build generations** with staging → atomic publish
+  (generation pointer + watermark + lag durable *before* lifecycle flips to `Ready`),
+  restart-safe resume, previous-generation GC.
+- [x] **M4.4 — incremental maintenance** (`engine.rs` `maintain`, `change_feed.rs`): a
+  `ChangeTrackingStore` decorator appends one feed entry per source record **inside the same
+  commit batch** as the write; `maintain` filters by the projection's source tables (dependency
+  registry from `lineage`), resolves affected anchors (relation index for parent→children),
+  applies true commit-ordered deltas, advanced atomically with the watermark (idempotency key),
+  and exposes lag via `LagMetadata`.
+- [x] **M4.5 — deletes/tombstones + computed fields** (`aggregate.rs`): tombstone retraction;
+  incremental `COUNT`/`SUM`/`MIN`/`MAX` (`AggState`) with correct extremum recovery on deletion
+  (multiset), exact int/decimal summation with documented float degradation; computed
+  `Arithmetic` output expressions.
+- [x] Projection test harness (7 tests): join backfill, snapshot consistency + catch-up,
+  incremental maintenance (insert/update/delete, parent rename), independent-index maintenance,
+  aggregate COUNT/SUM/MIN/MAX maintenance, state guards + idempotent re-maintenance, and
+  **REC-9 staleness correctness**.
+- [x] **Deferred (out of scope for M4):** general multi-row grouping; child-side materialization
+  in a row projection (explicit `Error::Unsupported`); sync-mode-specific atomic source abort
+  (REC-9 second half); Exp4 (incremental-vs-recompute, fan-out, lag) still pending.
+
 Then the later milestones:
 
 - [x] `redunt-tx`: WAL + transactions (snapshot isolation) — **M3**
-- [ ] `redunt-query` (filter + query-backed field execution) — M5
-- [ ] `redunt-projection` (lineage, backfill, incremental maintenance) — M4
+- [x] `redunt-projection` (durable catalog, declarations, backfill, incremental maintenance) — **M4**
+- [ ] `redunt-query` (filter + query-backed field execution) — M5 (query-backed fields
+  **deferred** per REC-10)
 - [ ] `redunt-partition` (virtual partitions, placement, epochs) — M7
 - [ ] Replication feasibility using an established Raft library — M8
 
@@ -157,7 +205,13 @@ Then the later milestones:
 - [x] `.checkpoint.md`
 - [x] `.gitignore`
 - [x] `Makefile` (dev/kill/check contract)
-- [x] Commit documentation and open the pull request (**PR #1**)
+- [x] Single working branch `d3twork/211a5165-redunt-db` + one pull request (**PR #3**); all
+  milestone commits are pushed to that same branch. `main` is the only other branch.
+- [x] GitHub Actions workflow `.github/workflows/ci.yml` — runs `make check` on every pull
+  request and push to `main`.
+- [x] Competitive-research re-validation reports
+  (`docs/plans/reports/phase0-competitive-reassessment.md`,
+  `docs/plans/reports/phase0-proposal-challenges.md`) committed; REC-1 + REC-9 implemented.
 - [x] Commit the §3.8 deep-research notes + `feature-analysis-matrix.md`; update `.checkpoint.md`/`TASKS.md` to record the piece-by-piece analysis.
 - [x] Reorganize `docs/` into two tiers — `docs/inspirations/` (reference research) + `docs/plans/` (our architecture/decisions/experiments/benchmarks) — via `git mv`, and rewrite all relative links (0 broken).
 - [x] `docs/plans/README.md` — plans index + master plan mapping `PLAN.md` §17 deliverables A–F to documents.

@@ -406,3 +406,92 @@ mod tests {
         assert_eq!(ids, vec![2, 5, 9]);
     }
 }
+
+/// REC-1 (competitive-research re-validation): property tests that the format-v1
+/// codec never returns a **wrong field** and never silently accepts a corrupted
+/// record. ADR-003 pins a fixed header + CRC32; these properties are the
+/// regression guard that a future field/format change cannot mutate a decoded
+/// field set or bypass the checksum.
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use crate::schema::ColumnId;
+    use proptest::prelude::*;
+
+    /// Finite, non-NaN floats only: `f64` equality is reflexively broken by NaN,
+    /// which would make a value-equality property meaningless rather than test it.
+    fn arb_value() -> impl Strategy<Value = Value> {
+        prop_oneof![
+            Just(Value::Null),
+            any::<bool>().prop_map(Value::Bool),
+            any::<i64>().prop_map(Value::Int),
+            prop::num::f64::NORMAL.prop_map(Value::Float),
+            (0u32..=9, any::<i128>())
+                .prop_map(|(scale, unscaled)| Value::Decimal { scale, unscaled }),
+            "[a-zA-Z0-9 ]{0,12}".prop_map(Value::String),
+            prop::collection::vec(any::<u8>(), 0..16).prop_map(Value::Bytes),
+            any::<[u8; 16]>().prop_map(|b| Value::Uuid(uuid::Uuid::from_bytes(b))),
+            any::<i64>().prop_map(Value::Timestamp),
+            "[a-z]{0,8}".prop_map(|s| Value::Json(serde_json::json!({ "k": s }))),
+        ]
+    }
+
+    fn arb_record() -> impl Strategy<Value = Record> {
+        (
+            any::<[u8; 16]>(),
+            0u64..4096,
+            0u32..64,
+            any::<u64>(),
+            any::<u64>(),
+            any::<u32>(),
+            prop::collection::vec((2u32..2048, arb_value()), 0..8),
+        )
+            .prop_map(
+                |(id, table_id, schema, rec_ver, commit_ts, flags, fields)| {
+                    let mut fields: Vec<(ColumnId, Value)> =
+                        fields.into_iter().map(|(c, v)| (ColumnId(c), v)).collect();
+                    // `Record::new` rejects duplicate column ids, so de-duplicate first.
+                    fields.sort_by_key(|(c, _)| *c);
+                    fields.dedup_by_key(|(c, _)| *c);
+                    let mut record =
+                        Record::new(RecordId::from_bytes(id), table_id, schema, fields).unwrap();
+                    record.record_version = rec_ver;
+                    record.commit_timestamp = commit_ts;
+                    record.flags = flags;
+                    record
+                },
+            )
+    }
+
+    proptest! {
+        /// A record round-trips field-for-field: same id, header, and every typed
+        /// value — the codec never returns a different field for one it embedded.
+        #[test]
+        fn record_roundtrips_without_field_drift(record in arb_record()) {
+            let bytes = record.encode(1 << 20).unwrap();
+            let decoded = Record::decode(&bytes).unwrap();
+            prop_assert_eq!(&record, &decoded);
+        }
+
+        /// CRC32 covers the whole body: flipping any single body byte is always
+        /// rejected, never decoded into a silently different record.
+        #[test]
+        fn any_body_corruption_is_rejected(record in arb_record(), byte in any::<prop::sample::Index>()) {
+            let bytes = record.encode(1 << 20).unwrap();
+            let body_len = bytes.len() - 4;
+            prop_assume!(body_len > 0);
+            let at = byte.index(body_len);
+            let mut corrupted = bytes.clone();
+            corrupted[at] ^= 0xff;
+            prop_assert!(Record::decode(&corrupted).is_err());
+        }
+
+        /// A truncated frame is rejected rather than partially decoded.
+        #[test]
+        fn truncation_is_rejected(record in arb_record()) {
+            let bytes = record.encode(1 << 20).unwrap();
+            prop_assume!(bytes.len() > 5);
+            prop_assert!(Record::decode(&bytes[..bytes.len() - 1]).is_err());
+        }
+    }
+}

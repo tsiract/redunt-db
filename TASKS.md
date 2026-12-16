@@ -83,4 +83,4 @@ behind approval and are not started.
 - [x] `.checkpoint.md`
 - [x] `.gitignore`
 - [x] `Makefile` (dev/kill/check contract)
-- [ ] Commit documentation and open the pull request
+- [x] Commit documentation and open the pull request (PR #2)

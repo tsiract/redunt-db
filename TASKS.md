@@ -64,6 +64,7 @@ Cross-system synthesis:
 - [x] `docs/plans/decisions/ADR-006-projection-engine.md`
 - [x] `docs/plans/decisions/ADR-007-partitioning.md`
 - [x] `docs/plans/decisions/ADR-008-concurrency-model.md`
+- [x] `docs/plans/decisions/ADR-009-order-preserving-key-encoding.md` (Phase 0.2 — fixed-width inverted big-endian `commit_ts`; LEB128 is not order-preserving)
 
 ## D. Experiment designs (Deliverable C — design portion)
 
@@ -79,11 +80,11 @@ Cross-system synthesis:
 ## E. Benchmarks (Deliverable D — methodology portion)
 
 - [x] `docs/plans/benchmarks/methodology.md`
-- [x] `docs/plans/benchmarks/environment.md`
-- [x] `docs/plans/benchmarks/results.md` (Exp1 + Exp2 measured; other rows pending)
-- [x] `docs/plans/benchmarks/conclusions.md` (pending real measurements)
+- [x] `docs/plans/benchmarks/environment.md` (now records two `ENV-ID`s: `env-phase0-2026-12-16-a`, `env-phase0-2026-12-17-a`)
+- [x] `docs/plans/benchmarks/results.md` (Exp1 storage + codec, Exp2 indexing measured, §3–§5; other rows pending)
+- [x] `docs/plans/benchmarks/conclusions.md` (findings F1–F7 + limitations recorded; remaining questions pending)
 
-## F. Prototype implementation (Deliverable C — code portion) — IN PROGRESS (M1 + M2 done)
+## F. Prototype implementation (Deliverable C — code portion) — IN PROGRESS (M1 + M2 + Phase 0.2 done)
 
 - [x] Scaffold Rust workspace (`Cargo.toml`, `Cargo.lock`, `crates/`, `rust-toolchain.toml`)
 - [x] `Makefile` with `dev`, `kill`, `check`, `test`, `bench`, `clean` (active; no docs-stage no-ops)
@@ -91,8 +92,25 @@ Cross-system synthesis:
 - [x] `redunt-storage` (engine trait, keyspace, record store, in-memory + redb substrate)
 - [x] `redunt-index` (canonical order-preserving `IndexKey`, ordered + hash indexes)
 - [x] `redunt-server` (binary; Phase 0 dev harness behind `make dev`; no wire protocol yet)
-- [x] `benches/` (Criterion) — `record_codec`, `index_lookup`, `storage_compare` (vs in-memory)
-- [x] `make check` green end-to-end (fmt + clippy `-D warnings` + build + 43 tests)
+- [x] `benches/` (Criterion) — `record_codec`, `index_lookup`, `storage_compare` (vs in-memory, redb, Fjall, SQLite)
+- [x] `make check` green end-to-end (fmt + clippy `-D warnings` + build + tests)
+
+### F.1 Phase 0.2 — storage & index validation
+
+- [x] Dedicated **percentile pass** (true p50/p90/p95/p99/max, nearest-rank over raw samples) in `storage_compare` and `record_codec`
+- [x] Per-record insert latency **and** batch throughput measured separately; setup/execute/teardown isolated
+- [x] Comparators **Fjall 2.11.2** and **SQLite (rusqlite 0.32.1)** added at matched per-commit durability; RocksDB **out of scope** on this disk (documented, not fabricated)
+- [x] Codec decode-outlier investigation → host-scheduling artifact, recorded (`results.md` §3.2)
+- [x] Environment metadata + benchmark config recorded (`environment.md` §3, `env-phase0-2026-12-17-a`)
+- [x] Property/boundary tests for `IndexKey` (encode/decode/order/NUL-escaping/composite/descending) — 14 proptest + 2 tests
+- [x] Property/boundary tests for the version key (inverted BE `commit_ts` ordering) in `redunt-storage`
+- [x] Composite-key half-open range-boundary test
+- [x] Index insertion/update-overhead benchmark (`index_write`)
+- [x] **ADR-009** (version-key encoding) + correction of `storage-engine.md` §5.2–§5.4
+- [ ] Larger tiers (100k / 1M / 10M) and concurrency/recovery-crash runs
+
+Then the later milestones:
+
 - [ ] `redunt-storage`: WAL + transactions (snapshot isolation) — **M3**
 - [ ] `redunt-query` (filter + query-backed field execution) — M5
 - [ ] `redunt-projection` (lineage, backfill, incremental maintenance) — M4

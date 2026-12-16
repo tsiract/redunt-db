@@ -83,6 +83,7 @@ The following decisions are canonical for Phase 0. Each has a full ADR under
 | ADR-006 | Projection engine | Declarative projections with column lineage, change-event-driven incremental maintenance, sync modes ATOMIC/ASYNC/DEFERRED, lag tracking | Provisional |
 | ADR-007 | Partitioning | Virtual partitions (candidate 4096) + stable hashing + node-count-independent partition map + ownership epochs/fencing tokens | Provisional |
 | ADR-008 | Concurrency model | Shard-per-core, shared-nothing; synchronous local execution; async only for network/IO/coordination; bounded cross-shard queues | Provisional |
+| ADR-009 | Version-key encoding | MVCC `commit_ts` key component = fixed-width **inverted big-endian u64** (LEB128 is not lexicographically order-preserving, so `desc(varint(commit_ts))` returned the wrong latest version) | Provisional |
 
 ### 3.1 Storage (ADR-001, ADR-003)
 

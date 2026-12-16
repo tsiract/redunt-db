@@ -125,7 +125,7 @@ projection engine, ADR-006).
 
 | Prefix | Key space | Key layout | Value |
 |---|---|---|---|
-| `0x01` | Record versions | `'R' + varint(table_id) + 16B record_id + desc(varint(commit_ts))` | encoded record (`record-format.md`) or tombstone |
+| `0x01` | Record versions | `'R' + varint(table_id) + 16B record_id + BE64-inverted(commit_ts)` | encoded record (`record-format.md`) or tombstone |
 | `0x02` | Index entries | `'I' + varint(index_id) + IndexKey + 16B record_id` | index value (or empty) |
 | `0x03` | Overflow fragments | `'O' + varint(table_id) + 16B record_id + varint(record_version) + varint(column_id) + varint(fragment#)` | raw bytes |
 | `0x04` | Catalog | `'C' + varint(entity) + name/`id`` | schema/index/projection metadata |
@@ -137,13 +137,20 @@ layout puts **all versions of a record in the key**, under a shared
 `(table_id, record_id)` prefix:
 
 ```
-prefix (table_id, record_id) ─┬─ desc(commit_ts=300)  → newest version   } prefix scan,
-                              ├─ desc(commit_ts=200)  → older version     } newest-first
-                              └─ desc(commit_ts=100)  → oldest version    }
+prefix (table_id, record_id) ─┬─ commit_ts=300  → newest version   } prefix scan,
+                              ├─ commit_ts=200  → older version     } newest-first
+                              └─ commit_ts=100  → oldest version    }
 ```
 
-- `desc(commit_ts)` is the bitwise-inverted `CommitTs` varint, so the **newest** version sorts
-  **first** within the prefix.
+- The `commit_ts` component is a **fixed-width 8-byte big-endian `u64` with all bytes
+  bitwise-inverted** (`BE64-inverted`), so the **newest** version sorts **first** within the
+  prefix.
+- **Why not `desc(varint(commit_ts))`:** LEB128 varints are **not** lexicographically
+  order-preserving (`16384` → `80 80 01` sorts *before* `16383` → `FF 7F`), so inverting a
+  varint does **not** yield descending numeric order — it silently returned the wrong "latest"
+  version. A fixed-width big-endian integer *is* order-preserving, and inverting it gives exact
+  descending order. The full rationale, counterexamples, and the property test that pins it are
+  in **ADR-009**.
 - **Latest read:** take the first entry of the prefix.
 - **Snapshot read at `S`:** forward-scan the prefix and take the first version with
   `commit_ts <= S`; at most a handful of entries.
@@ -162,8 +169,9 @@ rejected for Phase 1). The key-embedded chain is the simplest and composes with 
   version list; (c) separate latest-pointer + version store.
 - **Advantages (a):** snapshot read is one prefix scan; newest-first is free; no pointer
   chasing; GC is a prefix range delete.
-- **Disadvantages (a):** many versions ⇒ more keys and more GC; key length grows with the
-  varint `commit_ts`.
+- **Disadvantages (a):** many versions ⇒ more keys and more GC; every version key carries a
+  fixed **8-byte** `commit_ts` component (larger than a varint would be, but required for exact
+  ordering — ADR-009).
 - **Performance implications:** excellent read locality and predictable snapshot reads; write
   cost is one new key per commit (plus index keys).
 - **Operational implications:** GC must run or version keys accumulate; GC horizon depends on

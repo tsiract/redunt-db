@@ -411,9 +411,25 @@ mod tests {
         }
 
         #[test]
+        fn int_encoding_roundtrips(a: i64) {
+            let key = encode_value(&Value::Int(a)).unwrap();
+            prop_assert_eq!(
+                decode_components(&key).unwrap(),
+                vec![(Value::Int(a), Direction::Ascending)]
+            );
+        }
+
+        #[test]
         fn timestamp_encoding_is_order_preserving(a: i64, b: i64) {
             let ka = encode_value(&Value::Timestamp(a)).unwrap();
             let kb = encode_value(&Value::Timestamp(b)).unwrap();
+            prop_assert_eq!(a.cmp(&b), ka.cmp(&kb));
+        }
+
+        #[test]
+        fn bool_encoding_is_order_preserving(a: bool, b: bool) {
+            let ka = encode_value(&Value::Bool(a)).unwrap();
+            let kb = encode_value(&Value::Bool(b)).unwrap();
             prop_assert_eq!(a.cmp(&b), ka.cmp(&kb));
         }
 
@@ -422,6 +438,30 @@ mod tests {
             let ka = encode_value(&Value::String(a.clone())).unwrap();
             let kb = encode_value(&Value::String(b.clone())).unwrap();
             prop_assert_eq!(a.cmp(&b), ka.cmp(&kb));
+        }
+
+        #[test]
+        fn string_encoding_roundtrips(a: String) {
+            let key = encode_value(&Value::String(a.clone())).unwrap();
+            prop_assert_eq!(
+                decode_components(&key).unwrap(),
+                vec![(Value::String(a), Direction::Ascending)]
+            );
+        }
+
+        /// Bytes payloads (including embedded NUL) order and round-trip like strings.
+        #[test]
+        fn bytes_encoding_is_order_preserving_and_roundtrips(
+            a: Vec<u8>,
+            b: Vec<u8>,
+        ) {
+            let ka = encode_value(&Value::Bytes(a.clone())).unwrap();
+            let kb = encode_value(&Value::Bytes(b.clone())).unwrap();
+            prop_assert_eq!(a.cmp(&b), ka.cmp(&kb));
+            prop_assert_eq!(
+                decode_components(&ka).unwrap(),
+                vec![(Value::Bytes(a), Direction::Ascending)]
+            );
         }
 
         #[test]
@@ -438,6 +478,39 @@ mod tests {
             prop_assert_eq!(a.total_cmp(&b), ka.cmp(&kb));
         }
 
+        /// Decimals sharing one scale order and round-trip by their unscaled value
+        /// (mixed scales are a documented non-total case, so the scale is fixed).
+        #[test]
+        fn decimal_same_scale_is_order_preserving_and_roundtrips(a: i128, b: i128) {
+            let scale = 4u32;
+            let va = Value::Decimal { scale, unscaled: a };
+            let vb = Value::Decimal { scale, unscaled: b };
+            let ka = encode_value(&va).unwrap();
+            let kb = encode_value(&vb).unwrap();
+            prop_assert_eq!(a.cmp(&b), ka.cmp(&kb));
+            prop_assert_eq!(
+                decode_components(&ka).unwrap(),
+                vec![(va, Direction::Ascending)]
+            );
+        }
+
+        /// A descending component must exactly invert ascending order within its
+        /// type, and still round-trip.
+        #[test]
+        fn descending_int_reverses_ascending(a: i64, b: i64) {
+            let asc_a = encode_value(&Value::Int(a)).unwrap();
+            let asc_b = encode_value(&Value::Int(b)).unwrap();
+            let mut desc_a = Vec::new();
+            let mut desc_b = Vec::new();
+            write_component(&mut desc_a, &Value::Int(a), Direction::Descending).unwrap();
+            write_component(&mut desc_b, &Value::Int(b), Direction::Descending).unwrap();
+            prop_assert_eq!(asc_a.cmp(&asc_b), desc_b.cmp(&desc_a));
+            prop_assert_eq!(
+                decode_components(&desc_a).unwrap(),
+                vec![(Value::Int(a), Direction::Descending)]
+            );
+        }
+
         #[test]
         fn composite_prefix_property(a: String, b: String) {
             let mut one = IndexKey::new();
@@ -447,5 +520,87 @@ mod tests {
             two.push(&Value::String(b)).unwrap();
             prop_assert!(one.as_bytes() <= two.as_bytes());
         }
+
+        /// Byte order of a two-component key matches the lexicographic tuple order
+        /// of its values (the defining contract of a composite key).
+        #[test]
+        fn composite_ordering_matches_tuple_order(a: String, b: String, c: String, d: String) {
+            let k1 = composite_string(&a, &b);
+            let k2 = composite_string(&c, &d);
+            prop_assert_eq!(k1.cmp(&k2), (a, b).cmp(&(c, d)));
+        }
+
+        /// A mixed-type composite round-trips component-for-component.
+        #[test]
+        fn composite_roundtrips_mixed_types(i: i64, s: String, flag: bool) {
+            let mut key = IndexKey::new();
+            key.push(&Value::Int(i)).unwrap();
+            key.push(&Value::String(s.clone())).unwrap();
+            key.push(&Value::Bool(flag)).unwrap();
+            prop_assert_eq!(
+                key.components().unwrap(),
+                vec![
+                    (Value::Int(i), Direction::Ascending),
+                    (Value::String(s), Direction::Ascending),
+                    (Value::Bool(flag), Direction::Ascending),
+                ]
+            );
+        }
+    }
+
+    /// Encode `[String(a), String(b)]` as a two-component composite key.
+    fn composite_string(a: &str, b: &str) -> Vec<u8> {
+        let mut key = IndexKey::new();
+        key.push(&Value::String(a.into())).unwrap();
+        key.push(&Value::String(b.into())).unwrap();
+        key.into_bytes()
+    }
+
+    /// Boundary cases inside each field type and at layout edges.
+    #[test]
+    fn boundary_values_order_and_roundtrip() {
+        let enc = |v: &Value| encode_value(v).unwrap();
+
+        // Int: signed extremes are sign-flipped so negatives sort first.
+        assert!(enc(&Value::Int(i64::MIN)) < enc(&Value::Int(-1)));
+        assert!(enc(&Value::Int(-1)) < enc(&Value::Int(0)));
+        assert!(enc(&Value::Int(0)) < enc(&Value::Int(i64::MAX)));
+
+        // Timestamp shares the signed-integer layout.
+        assert!(enc(&Value::Timestamp(i64::MIN)) < enc(&Value::Timestamp(0)));
+        assert!(enc(&Value::Timestamp(0)) < enc(&Value::Timestamp(i64::MAX)));
+
+        // Strings: empty < NUL-only < NUL-NUL, and a shorter prefix sorts first.
+        let s = |x: &str| enc(&Value::String(x.into()));
+        assert!(s("") < s("\0"));
+        assert!(s("\0") < s("\0\0"));
+        assert!(s("a") < s("aa"));
+        assert!(s("aa") < s("ab"));
+        assert!(s("ab") < s("b"));
+
+        // A NUL byte in the middle must not truncate the ordering.
+        assert!(s("a\0b") < s("a\0c"));
+
+        // Empty and NUL strings round-trip through the escape scheme.
+        assert_eq!(
+            decode_components(&s("\0")).unwrap(),
+            vec![(Value::String("\0".into()), Direction::Ascending)]
+        );
+        assert_eq!(
+            decode_components(&s("")).unwrap(),
+            vec![(Value::String("".into()), Direction::Ascending)]
+        );
+    }
+
+    /// A truncated or malformed key must fail loudly rather than silently produce
+    /// a partial value.
+    #[test]
+    fn decode_rejects_truncated_and_unknown_keys() {
+        // Truncated fixed-width payload (Int needs 8 payload bytes).
+        assert!(decode_components(&[0x02, 0x00, 0x01]).is_err());
+        // Variable-length component with no terminator.
+        assert!(decode_components(&[0x05, b'a', b'b']).is_err());
+        // Unknown component tag.
+        assert!(decode_components(&[0x7e]).is_err());
     }
 }

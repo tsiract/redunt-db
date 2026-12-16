@@ -431,6 +431,69 @@ mod tests {
     }
 
     #[test]
+    fn composite_range_is_half_open_and_sorted() {
+        // Composite canonical keys: [region: Int, name: String].
+        let engine = MemoryStore::new();
+        let index = OrderedIndex::new(20);
+        let mk = |region: i64, name: &str| -> Vec<u8> {
+            let mut k = IndexKey::new();
+            k.push(&Value::Int(region)).unwrap();
+            k.push(&Value::String(name.into())).unwrap();
+            k.into_bytes()
+        };
+        let region_rows = [
+            (1i64, "a"),
+            (1, "b"),
+            (2, "a"),
+            (2, "b"),
+            (3, "a"),
+            (3, "b"),
+        ];
+        commit_puts(&engine, |b| {
+            for (r, n) in region_rows {
+                index.put(b, &mk(r, n), &RecordId::new_v7());
+            }
+        });
+
+        // Half-open range [ (2,"a"), (3,"a") ) excludes its upper bound.
+        let start = mk(2, "a");
+        let end = mk(3, "a");
+        let scanned = ordered_range(&engine, &index, &start, Some(&end), 100).unwrap();
+        let got: Vec<(i64, String)> = scanned
+            .iter()
+            .map(|(k, _)| {
+                let comps = crate::index_key::decode_components(k).unwrap();
+                match (&comps[0].0, &comps[1].0) {
+                    (Value::Int(r), Value::String(n)) => (*r, n.clone()),
+                    other => panic!("unexpected component pair {other:?}"),
+                }
+            })
+            .collect();
+        assert_eq!(got, vec![(2, "a".to_string()), (2, "b".to_string())]);
+
+        // An unbounded upper end returns every remaining key in order.
+        let all = ordered_range(&engine, &index, &mk(2, "a"), None, 100).unwrap();
+        let names: Vec<String> = all
+            .iter()
+            .map(
+                |(k, _)| match &crate::index_key::decode_components(k).unwrap()[1].0 {
+                    Value::String(n) => n.clone(),
+                    other => panic!("expected string, got {other:?}"),
+                },
+            )
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "a".to_string(),
+                "b".to_string(),
+                "a".to_string(),
+                "b".to_string()
+            ]
+        );
+    }
+
+    #[test]
     fn covering_entry_roundtrips_value() {
         let engine = MemoryStore::new();
         let index = OrderedIndex::new(7);

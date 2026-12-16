@@ -20,7 +20,7 @@ any run:
 
 If a field cannot be captured, write `unknown` (not a guess) and record why.
 
-## 2. Run environment record
+## 2. Run environment record — `env-phase0-2026-12-16-a` (M1/M2 runs)
 
 **ENV-ID: `env-phase0-2026-12-16-a`** (frozen; used by `results.md` §3).
 
@@ -127,15 +127,70 @@ Benchmarks were built and run with `cargo bench` (the `bench` profile).
 > such; the p50/p95/p99 columns of the *template* tables remain `not produced` and require a
 > dedicated percentile-reporting pass (tracked in `results.md` §12 limitations).
 
-## 3. State of the current host
+## 3. Run environment record — `env-phase0-2026-12-17-a` (Phase 0.2 runs)
 
-- The host is **characterized** as of `env-phase0-2026-12-16-a` (see above).
-- It is a **constrained, shared 2-vCPU / 3.8 GiB guest with ~2.2 GiB free disk**; heavy C++
+**ENV-ID: `env-phase0-2026-12-17-a`** (frozen; used by `results.md` §4–§5). This is the run
+that produced the percentile comparator pass (`storage_compare`), the deterministic percentile
+pass (`record_codec`), and the index write-overhead benchmarks (`index_lookup`/`index_write`).
+
+The sandbox was rescheduled onto a **different guest of the same host family** than
+`env-phase0-2026-12-16-a`, so a new `ENV-ID` is assigned rather than editing the old one. Only
+the fields that differ are listed; **every CPU/cache/OS/kernel/toolchain field not listed here
+is identical to §2** (same reported model, caches, OS, kernel, `rustc`/`cargo`, and target).
+
+| Field | Value | How captured |
+|-------|-------|--------------|
+| ENV-ID | `env-phase0-2026-12-17-a` | assigned |
+| Date recorded | 2026-12-17 (local, Asia/Shanghai; 2026-12-16 UTC) | run date |
+| Hostname / identifier | `all-in-one-16-vci-4tpx7` | `hostname` |
+| Cloud / bare-metal | Virtualized guest (QEMU/KVM) on a shared platform | `lscpu` (Hypervisor vendor: KVM) |
+| CPU model | Intel(R) Xeon(R) Platinum 8457C (BIOS `pc-q35-5.2`) | `lscpu` |
+| Logical threads / cores / sockets | 2 (`nproc` = 2) / 1 core per socket / 1 socket; SMT on | `lscpu`, `nproc` |
+| L1d/L1i/L2/L3 cache | 48 KiB / 32 KiB / 2 MiB / 97.5 MiB (1 instance each) | `lscpu` |
+| NUMA | 1 node (`0,1`) | `lscpu` |
+| Total RAM | 3.8 GiB (≈1.1 GiB free, ≈3.0 GiB available at capture) | `free -h` |
+| Disk | `vda` virtio, ext4 at `/workspace`; 40 GiB total, **≈2.1 GiB free (95% used)** | `df -h /workspace`, `lsblk` |
+| Kernel | 5.15.120.byteatom-ck.16 | `uname -a` |
+| OS | Ubuntu 24.04.5 LTS (Noble Numbat) | `/etc/os-release` |
+
+### 3.1 Dependencies added since §2 (comparators now present)
+
+| Field | Value | How captured |
+|-------|-------|--------------|
+| Fjall | 2.11.2 | `Cargo.lock` |
+| rusqlite | 0.32.1 | `Cargo.lock` |
+| libsqlite3-sys | 0.30.1 (system `libsqlite3`) | `Cargo.lock` |
+| redb | 2.6.4 (unchanged) | `Cargo.lock` |
+| RocksDB / sled | still not present (RocksDB out of scope on this disk; see `results.md` §4) | `Cargo.lock` |
+
+### 3.2 Benchmark configuration for the Phase 0.2 runs
+
+| Field | Value |
+|-------|-------|
+| Comparator datasets | `S` tier = 10,000 records (locked for this pass); seed `0x1234` |
+| `storage_compare` command | `REDUNT_BENCH_N=10000 REDUNT_BENCH_SCAN_REPS=5 cargo bench --bench storage_compare` |
+| Durability (matched per-commit) | redb = `fsync` per commit; Fjall = `fdatasync` per commit (`SyncAll`); SQLite = `journal_mode=DELETE`, `synchronous=FULL`; memory = non-durable lower bound |
+| Identical key/value bytes | `redunt` `record_version_key` + `Record::encode` v1 for every engine |
+| `record_codec` | Criterion + a deterministic percentile pass (n = 200,000 latency samples) |
+| `index_lookup` | Criterion; groups `index_lookup` (point/range reads) and `index_write` (put/delete + commit against `MemoryStore`) |
+| Raw output | `docs/plans/benchmarks/raw/storage-compare-phase0-2026-12-17.txt` |
+
+> **Percentile note (updated).** Criterion 0.5.1 still reports a confidence interval around the
+> **mean**. The dedicated percentile pass embedded in `storage_compare` and `record_codec` now
+> produces true **p50/p90/p95/p99/max** latency (nearest-rank over raw per-operation samples),
+> so the p50/p95/p99 columns of `results.md` §4–§5 are measured, not `not produced`.
+
+## 4. State of the current host
+
+- The host is **characterized** as of `env-phase0-2026-12-17-a` (see §3); the earlier
+  `env-phase0-2026-12-16-a` record (§2) remains frozen for the M1/M2 runs.
+- It is a **constrained, shared 2-vCPU / 3.8 GiB guest with ~2.1 GiB free disk**; heavy C++
   substrates (RocksDB) and 10M-row datasets are **not feasible** here and are documented as
   out-of-scope limitations rather than silently skipped (see `results.md` §4, §11).
-- The first real measurements (Experiment 1 + Experiment 2) are recorded in `results.md` §3.
+- The measured runs are recorded in `results.md` §3 (M1/M2, `env-phase0-2026-12-16-a`) and
+  §4–§5 (Phase 0.2, `env-phase0-2026-12-17-a`).
 
-## 4. Minimizing noise (guidance)
+## 5. Minimizing noise (guidance)
 
 Benchmark quality depends on the host being in a stable, known state:
 

@@ -12,7 +12,7 @@
 //! 16383`), so inverting the varint bytes does **not** yield descending numeric
 //! order. This prototype therefore uses a **fixed-width 8-byte big-endian**
 //! `commit_ts` with the bytes inverted, which is order-preserving. This is
-//! recorded as a recommended change to `storage-engine.md` in the checkpoint.
+//! recorded as ADR-009, which also corrects `storage-engine.md` §5.2–§5.3.
 
 use redunt_core::codec::write_uvarint;
 use redunt_core::RecordId;
@@ -75,6 +75,17 @@ pub fn catalog_key(entity: u64, name: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+
+    /// Invert the trailing 8-byte big-endian commit timestamp of a version key.
+    fn decode_version_ts(key: &[u8]) -> u64 {
+        let raw = &key[key.len() - 8..];
+        let mut be = [0u8; 8];
+        for (i, b) in raw.iter().enumerate() {
+            be[i] = !*b;
+        }
+        u64::from_be_bytes(be)
+    }
 
     #[test]
     fn version_keys_sort_newest_first() {
@@ -88,17 +99,7 @@ mod tests {
         // Newest (300) must sort first under an ascending scan.
         assert!(keys[0] < keys[1] && keys[1] < keys[2]);
         // And the raw encodings must be descending by numeric commit_ts.
-        let decoded: Vec<u64> = keys
-            .iter()
-            .map(|k| {
-                let raw = &k[k.len() - 8..];
-                let mut be = [0u8; 8];
-                for (i, b) in raw.iter().enumerate() {
-                    be[i] = !*b;
-                }
-                u64::from_be_bytes(be)
-            })
-            .collect();
+        let decoded: Vec<u64> = keys.iter().map(|k| decode_version_ts(k)).collect();
         assert_eq!(decoded, vec![300, 200, 100]);
     }
 
@@ -107,5 +108,48 @@ mod tests {
         assert_eq!(prefix_upper_bound(&[0x01, 0x02]), Some(vec![0x01, 0x03]));
         assert_eq!(prefix_upper_bound(&[0x01, 0xff]), Some(vec![0x02]));
         assert_eq!(prefix_upper_bound(&[0xff, 0xff]), None);
+    }
+
+    /// Fixed-width big-endian inverted `commit_ts` is exactly order-reversing and
+    /// lossless for every 64-bit timestamp, at every byte-width boundary.
+    #[test]
+    fn version_key_commit_ts_boundaries_are_exact() {
+        let id = RecordId::new_v7();
+        // 0 and u64::MAX are the extreme ends; the byte width is fixed at 8, so
+        // these are the values most likely to expose a variable-width bug.
+        let ts = [
+            0u64,
+            1,
+            0xff,
+            0x100,
+            0xffff,
+            0x1_0000,
+            i64::MAX as u64,
+            u64::MAX - 1,
+            u64::MAX,
+        ];
+        for &t in &ts {
+            let key = record_version_key(1, &id, t);
+            // Key length is invariant (prefix + 8 fixed bytes), so no timestamp
+            // length can leak into the ordering.
+            assert_eq!(key.len(), id.as_bytes().len() + 1 + 8 + 1);
+            assert_eq!(decode_version_ts(&key), t, "round-trip for {t}");
+        }
+        // u64::MAX ("newest") sorts before 0 under an ascending scan.
+        assert!(record_version_key(1, &id, u64::MAX) < record_version_key(1, &id, 0));
+    }
+
+    proptest! {
+        /// For any two timestamps on the same record, the encoded version keys sort
+        /// in the *inverse* order of the timestamps, and each decodes back exactly.
+        #[test]
+        fn version_keys_order_is_inverse_of_commit_ts(a: u64, b: u64) {
+            let id = RecordId::from_bytes([0x11; 16]);
+            let ka = record_version_key(7, &id, a);
+            let kb = record_version_key(7, &id, b);
+            prop_assert_eq!(a.cmp(&b), kb.cmp(&ka));
+            prop_assert_eq!(decode_version_ts(&ka), a);
+            prop_assert_eq!(decode_version_ts(&kb), b);
+        }
     }
 }

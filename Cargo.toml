@@ -29,6 +29,12 @@ redb = "2.4"
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 proptest = "1.5"
 tempfile = "3.13"
+# Comparator engines for the Experiment 1 fairness runs (PLAN.md §12.3). Kept
+# bench-only so no comparator ships in a library crate. Fjall is a pure-Rust LSM;
+# rusqlite links the *system* SQLite (libsqlite3) instead of compiling the bundled
+# amalgamation, to fit the constrained build host.
+fjall = "2"
+rusqlite = "0.32"
 
 [profile.release]
 lto = "thin"

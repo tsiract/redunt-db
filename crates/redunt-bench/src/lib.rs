@@ -80,6 +80,81 @@ pub fn sample_fields(rng: &mut SplitMix64, i: u64) -> Vec<(ColumnId, Value)> {
     ]
 }
 
+/// Dedicated latency statistics for the percentile passes (`methodology.md` §3).
+///
+/// Criterion reports a confidence interval around the **mean** and cannot emit
+/// `p50`/`p95`/`p99` directly, so the percentile passes use this module instead:
+/// it retains every raw per-operation sample and reports **nearest-rank**
+/// percentiles, which are deterministic (no interpolation, no histogram buckets),
+/// so the same inputs reproduce the same numbers byte-for-byte.
+pub mod stats {
+    /// A nearest-rank summary of per-operation latencies (all fields in nanoseconds).
+    #[derive(Clone, Copy, Debug)]
+    pub struct Latency {
+        /// Number of samples.
+        pub n: usize,
+        /// Smallest observed latency.
+        pub min: u64,
+        /// Median (50th percentile); also the p50 report field.
+        pub p50: u64,
+        /// 90th percentile.
+        pub p90: u64,
+        /// 95th percentile.
+        pub p95: u64,
+        /// 99th percentile.
+        pub p99: u64,
+        /// Largest observed latency (never dropped — see `methodology.md` §3).
+        pub max: u64,
+        /// Arithmetic mean.
+        pub mean: f64,
+    }
+
+    impl Latency {
+        /// Summarize `samples` (nanoseconds). Consumes and sorts the vector.
+        ///
+        /// Panics on an empty sample — an empty distribution is a bug, not a value.
+        pub fn from_nanos(mut samples: Vec<u64>) -> Self {
+            assert!(!samples.is_empty(), "latency sample must not be empty");
+            samples.sort_unstable();
+            let n = samples.len();
+            let sum: u128 = samples.iter().map(|&s| s as u128).sum();
+            Latency {
+                n,
+                min: samples[0],
+                p50: pct(&samples, 50.0),
+                p90: pct(&samples, 90.0),
+                p95: pct(&samples, 95.0),
+                p99: pct(&samples, 99.0),
+                max: samples[n - 1],
+                mean: sum as f64 / n as f64,
+            }
+        }
+
+        /// Sum of the samples, in nanoseconds (used for throughput and totals).
+        pub fn total_ns(&self) -> f64 {
+            self.mean * self.n as f64
+        }
+    }
+
+    /// Nearest-rank percentile: the smallest sample `>= p%` of the distribution.
+    ///
+    /// `rank = ceil(p/100 * n)` (1-based), clamped to `[1, n]`. Deterministic and
+    /// independent of how the samples were collected.
+    fn pct(sorted: &[u64], p: f64) -> u64 {
+        let n = sorted.len();
+        let rank = ((p / 100.0) * n as f64).ceil() as usize;
+        let idx = rank.saturating_sub(1).min(n - 1);
+        sorted[idx]
+    }
+
+    /// Time one closure, returning `(result, elapsed_nanoseconds)`.
+    pub fn time_ns<T>(f: impl FnOnce() -> T) -> (T, u64) {
+        let start = std::time::Instant::now();
+        let out = f();
+        (out, start.elapsed().as_nanos() as u64)
+    }
+}
+
 /// Generate `n` deterministic records (they share one generated id sequence).
 pub fn gen_records(n: usize, seed: u64) -> Vec<Record> {
     let mut rng = SplitMix64::new(seed);

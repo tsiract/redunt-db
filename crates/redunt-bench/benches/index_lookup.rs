@@ -63,5 +63,77 @@ fn bench_index(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_index);
+/// Index **insertion / update overhead** (Phase 0.2 §4): the per-write cost of
+/// building and committing index entries into a [`MemoryStore`] — no fsync, so
+/// this isolates the CPU cost of index maintenance (canonical-key building +
+/// storage insert) from disk. An index entry is keyed by `(canonical key, record
+/// id)`, so re-putting the same pair is an in-place overwrite: the same code path
+/// serves both insert and update, and the marginal cost of adding more indexes to
+/// one write is measured directly.
+fn bench_index_write(c: &mut Criterion) {
+    const M: u64 = 10_000;
+    let engine = MemoryStore::new();
+    let ordered = OrderedIndex::new(30);
+    let hash = HashIndex::new(31);
+
+    let mut rng = SplitMix64::new(SEED ^ 0x5a);
+    let entries: Vec<(Vec<u8>, RecordId)> = (0..M)
+        .map(|i| {
+            (
+                encode_value(&Value::Int(i as i64)).expect("int is indexable"),
+                deterministic_id(&mut rng),
+            )
+        })
+        .collect();
+
+    // Four independent ordered indexes, to measure the marginal cost per index.
+    let many: Vec<OrderedIndex> = (40..44).map(OrderedIndex::new).collect();
+
+    let mut group = c.benchmark_group("index_write");
+
+    group.throughput(Throughput::Elements(M));
+    group.bench_function("ordered_put_and_commit", |b| {
+        b.iter(|| {
+            let mut batch = WriteBatch::new();
+            for (k, id) in &entries {
+                ordered.put(&mut batch, k, id);
+            }
+            black_box(engine.commit(batch).expect("commit"));
+        })
+    });
+    group.bench_function("hash_put_and_commit", |b| {
+        b.iter(|| {
+            let mut batch = WriteBatch::new();
+            for (k, id) in &entries {
+                hash.put(&mut batch, k, id);
+            }
+            black_box(engine.commit(batch).expect("commit"));
+        })
+    });
+    group.bench_function("ordered_delete_and_commit", |b| {
+        b.iter(|| {
+            let mut batch = WriteBatch::new();
+            for (k, id) in &entries {
+                ordered.delete(&mut batch, k, id);
+            }
+            black_box(engine.commit(batch).expect("commit"));
+        })
+    });
+    group.throughput(Throughput::Elements(M * many.len() as u64));
+    group.bench_function("four_ordered_indexes_put_and_commit", |b| {
+        b.iter(|| {
+            let mut batch = WriteBatch::new();
+            for idx in &many {
+                for (k, id) in &entries {
+                    idx.put(&mut batch, k, id);
+                }
+            }
+            black_box(engine.commit(batch).expect("commit"));
+        })
+    });
+
+    group.finish();
+}
+
+criterion_group!(benches, bench_index, bench_index_write);
 criterion_main!(benches);

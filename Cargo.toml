@@ -5,6 +5,7 @@ members = [
     "crates/redunt-storage",
     "crates/redunt-tx",
     "crates/redunt-index",
+    "crates/redunt-projection",
     "crates/redunt-server",
     "crates/redunt-bench",
 ]

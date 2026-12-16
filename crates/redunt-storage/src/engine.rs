@@ -97,6 +97,21 @@ impl WriteBatch {
     pub(crate) fn iter(&self) -> impl Iterator<Item = &WriteOp> {
         self.ops.iter()
     }
+
+    /// Read-only inspection of the queued mutations as `(key, Some(value))` for a
+    /// put and `(key, None)` for a delete.
+    ///
+    /// This is the deliberate, non-invasive seam used by **decorating** engines
+    /// (e.g. the projection engine's committed-change tracker, ADR-006) to derive a
+    /// durable change feed from a source commit *within the same atomic batch*,
+    /// without the source transaction manager knowing a projection exists. It does
+    /// not expose the private `WriteOp` type or allow mutation.
+    pub fn iter_ops(&self) -> impl Iterator<Item = (&[u8], Option<&[u8]>)> {
+        self.ops.iter().map(|op| match op {
+            WriteOp::Put(k, v) => (k.as_slice(), Some(v.as_slice())),
+            WriteOp::Delete(k) => (k.as_slice(), None),
+        })
+    }
 }
 
 /// A consistent, point-in-time read view over the store.
@@ -131,4 +146,69 @@ pub trait StorageEngine: Send + Sync {
 
     /// Human-readable backend name for reports.
     fn backend(&self) -> &'static str;
+}
+
+/// A shared reference to a [`StorageEngine`] is itself a [`StorageEngine`].
+///
+/// This lets an owner such as the projection engine borrow the same substrate that
+/// a transaction manager owns (ADR-006) without taking ownership or cloning a
+/// non-`Clone` backend, so both operate on one committed state.
+impl<S: StorageEngine + ?Sized> StorageEngine for &S {
+    fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        (**self).get(key)
+    }
+
+    fn scan(&self, range: &RangeSpec) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        (**self).scan(range)
+    }
+
+    fn commit(&self, batch: WriteBatch) -> Result<u64> {
+        (**self).commit(batch)
+    }
+
+    fn snapshot(&self) -> Result<Box<dyn ReadView>> {
+        (**self).snapshot()
+    }
+
+    fn stats(&self) -> Result<Stats> {
+        (**self).stats()
+    }
+
+    fn flush(&self) -> Result<()> {
+        (**self).flush()
+    }
+
+    fn backend(&self) -> &'static str {
+        (**self).backend()
+    }
+}
+
+impl<S: StorageEngine> StorageEngine for std::sync::Arc<S> {
+    fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        (**self).get(key)
+    }
+
+    fn scan(&self, range: &RangeSpec) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        (**self).scan(range)
+    }
+
+    fn commit(&self, batch: WriteBatch) -> Result<u64> {
+        (**self).commit(batch)
+    }
+
+    fn snapshot(&self) -> Result<Box<dyn ReadView>> {
+        (**self).snapshot()
+    }
+
+    fn stats(&self) -> Result<Stats> {
+        (**self).stats()
+    }
+
+    fn flush(&self) -> Result<()> {
+        (**self).flush()
+    }
+
+    fn backend(&self) -> &'static str {
+        (**self).backend()
+    }
 }

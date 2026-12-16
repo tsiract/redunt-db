@@ -25,6 +25,26 @@ pub const KS_INDEX: u8 = 0x02;
 pub const KS_OVERFLOW: u8 = 0x03;
 /// Keyspace prefix: catalog metadata.
 pub const KS_CATALOG: u8 = 0x04;
+/// Keyspace prefix: projection materialized records (M4).
+///
+/// Projection persistence is kept in its **own** prefix range, separate from the
+/// authoritative source keyspaces (`KS_RECORD`/`KS_INDEX`): the projection engine
+/// exclusively owns `0x05..=0x09` and never writes a source key, and the source
+/// transaction manager never writes a projection key.
+pub const KS_PROJ_RECORD: u8 = 0x05;
+/// Keyspace prefix: projection indexes (independent of source indexes).
+pub const KS_PROJ_INDEX: u8 = 0x06;
+/// Keyspace prefix: projection catalog (definitions, versions, lifecycle).
+pub const KS_PROJ_CATALOG: u8 = 0x07;
+/// Keyspace prefix: projection runtime state (aggregate accumulators, change
+/// cursors, lag metadata).
+pub const KS_PROJ_STATE: u8 = 0x08;
+/// Keyspace prefix: the durable committed-change feed, written atomically with a
+/// source commit so a change can never be silently lost.
+pub const KS_PROJ_CHANGE: u8 = 0x09;
+
+/// The first projection keyspace prefix; every projection key is `>=` this value.
+pub const KS_PROJECTION_START: u8 = KS_PROJ_RECORD;
 
 /// The shared `(keyspace, table_id, record_id)` prefix of a record's version chain.
 pub fn record_prefix(table_id: u64, id: &RecordId) -> Vec<u8> {

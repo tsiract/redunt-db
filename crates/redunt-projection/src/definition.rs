@@ -823,31 +823,34 @@ impl ProjectionDefinition {
                 "relation graph has {e} edges over {n} sources, which implies a cycle"
             )));
         }
-        // Confirm acyclicity with a DFS that rejects back edges.
-        let mut color: std::collections::BTreeMap<&str, u8> = std::collections::BTreeMap::new();
+        // Confirm acyclicity with a DFS that rejects back edges. `adj` is an
+        // undirected adjacency map, so we must ignore the edge back to the node
+        // we arrived from (the parent); any other already-visited neighbour is a
+        // genuine back edge and therefore a cycle.
+        let mut visited: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
         fn dfs<'a>(
             node: &'a str,
+            parent: Option<&'a str>,
             adj: &std::collections::BTreeMap<&'a str, Vec<&'a str>>,
-            color: &mut std::collections::BTreeMap<&'a str, u8>,
+            visited: &mut std::collections::BTreeSet<&'a str>,
         ) -> Result<()> {
-            color.insert(node, 1);
-            for n in adj.get(node).into_iter().flatten() {
-                match color.get(n).copied().unwrap_or(0) {
-                    1 => {
-                        return Err(Error::Cycle(format!(
-                            "relation graph contains a cycle through {node:?} -> {n:?}"
-                        )))
-                    }
-                    0 => dfs(n, adj, color)?,
-                    _ => {}
+            visited.insert(node);
+            for n in adj.get(node).into_iter().flatten().copied() {
+                if Some(n) == parent {
+                    continue;
                 }
+                if !visited.insert(n) {
+                    return Err(Error::Cycle(format!(
+                        "relation graph contains a cycle through {node:?} -> {n:?}"
+                    )));
+                }
+                dfs(n, Some(node), adj, visited)?;
             }
-            color.insert(node, 2);
             Ok(())
         }
         for s in &self.sources {
-            if color.get(s.alias.as_str()).copied().unwrap_or(0) == 0 {
-                dfs(s.alias.as_str(), &adj, &mut color)?;
+            if !visited.contains(s.alias.as_str()) {
+                dfs(s.alias.as_str(), None, &adj, &mut visited)?;
             }
         }
         Ok(())

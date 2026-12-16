@@ -820,6 +820,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "redunt-projection"
+version = "0.0.0"
+dependencies = [
+ "redunt-core",
+ "redunt-index",
+ "redunt-storage",
+ "tempfile",
+]
+
+[[package]]
 name = "redunt-server"
 version = "0.0.0"
 dependencies = [

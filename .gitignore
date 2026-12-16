@@ -1,0 +1,25 @@
+# Rust
+/target
+**/*.rs.bk
+Cargo.lock
+
+# Benchmark / experiment artifacts
+/criterion
+**/target/criterion
+*.profraw
+*.profdata
+
+# Data / scratch
+/data
+*.redb
+*.log
+*.probe.tmp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.idea/
+.vscode/
+*.swp

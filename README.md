@@ -47,7 +47,7 @@ redunt-db/
 ├── PLAN.md               # the Phase 0 specification driving this work
 ├── LICENSE
 ├── docs/
-│   ├── research/         # reference-system deep-dives + storage-engine comparison
+│   ├── research/         # reference-system deep-dives + cross-system feature matrix
 │   ├── architecture/     # the ReduntDB specification (overview.md is canonical)
 │   ├── decisions/        # ADR-001 .. ADR-008
 │   ├── experiments/      # designs for the eight Phase 0 experiments
@@ -61,13 +61,16 @@ redunt-db/
 
 1. [`docs/architecture/reduntdb-overview.md`](docs/architecture/reduntdb-overview.md) —
    the canonical architecture summary and ADR index. Start here.
-2. [`docs/research/storage-engine-comparison.md`](docs/research/storage-engine-comparison.md)
+2. [`docs/research/feature-analysis-matrix.md`](docs/research/feature-analysis-matrix.md)
+   — the piece-by-piece cross-system feature analysis (every mechanism in every reference
+   system, with a ReduntDB Adopt/Adapt/Avoid/Defer verdict).
+3. [`docs/research/storage-engine-comparison.md`](docs/research/storage-engine-comparison.md)
    — why redb is the Phase 1 substrate choice.
-3. [`docs/architecture/projection-engine.md`](docs/architecture/projection-engine.md) —
+4. [`docs/architecture/projection-engine.md`](docs/architecture/projection-engine.md) —
    the defining feature of ReduntDB.
-4. [`docs/architecture/phase-1-roadmap.md`](docs/architecture/phase-1-roadmap.md) —
+5. [`docs/architecture/phase-1-roadmap.md`](docs/architecture/phase-1-roadmap.md) —
    how the design becomes a real database.
-5. [`TASKS.md`](TASKS.md) and [`.checkpoint.md`](.checkpoint.md) — current progress.
+6. [`TASKS.md`](TASKS.md) and [`.checkpoint.md`](.checkpoint.md) — current progress.
 
 ## Design principles
 

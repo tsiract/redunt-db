@@ -4,7 +4,9 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · `[!]` blocked.
 Scope note: current directive is **documentation first**; Rust prototypes are gated
 behind approval and are not started.
 
-## A. Research (Deliverable A)
+## A. Research (Deliverable A — §3 systems + §3.8 additional systems)
+
+Core deep-dives:
 
 - [x] `docs/research/mongodb.md`
 - [x] `docs/research/postgresql.md`
@@ -15,6 +17,23 @@ behind approval and are not started.
 - [x] `docs/research/foundationdb.md`
 - [x] `docs/research/tikv.md`
 - [x] `docs/research/storage-engine-comparison.md`
+
+Additional systems (`PLAN.md` §3.8):
+
+- [x] `docs/research/tidb.md`
+- [x] `docs/research/rocksdb.md`
+- [x] `docs/research/cassandra.md`
+- [x] `docs/research/redis.md`
+- [x] `docs/research/surrealdb.md`
+- [x] `docs/research/ferretdb.md`
+- [x] `docs/research/duckdb.md`
+- [x] `docs/research/singlestore.md`
+- [x] `docs/research/pinot.md`
+- [x] `docs/research/clickhouse.md`
+
+Cross-system synthesis:
+
+- [x] `docs/research/feature-analysis-matrix.md` — piece-by-piece feature analysis of every reference system (Part A: 10 cross-cutting matrices; Part B: 12 trade-off analyses; Part C: ReduntDB feature inventory; Gaps & open questions).
 
 ## B. Architecture specification (Deliverable B)
 
@@ -84,3 +103,4 @@ behind approval and are not started.
 - [x] `.gitignore`
 - [x] `Makefile` (dev/kill/check contract)
 - [x] Commit documentation and open the pull request (PR #2)
+- [x] Commit the §3.8 deep-research notes + `feature-analysis-matrix.md`; update `.checkpoint.md`/`TASKS.md` to record the piece-by-piece analysis.

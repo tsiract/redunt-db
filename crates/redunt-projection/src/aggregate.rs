@@ -291,7 +291,7 @@ impl AggState {
             Value::Int(i) => self.add_int(*i, sign),
             Value::Decimal { scale, unscaled } => self.add_decimal(*scale, *unscaled, sign),
             Value::Float(f) => {
-                self.to_float();
+                self.promote_to_float();
                 self.float += f * (sign as f64);
                 self.positive = true;
             }
@@ -321,7 +321,7 @@ impl AggState {
                 self.positive = true;
             }
             None => {
-                self.to_float();
+                self.promote_to_float();
                 self.float += (i as f64) * (sign as f64);
                 self.positive = true;
             }
@@ -359,7 +359,7 @@ impl AggState {
         match applied {
             Some(()) => self.positive = true,
             None => {
-                self.to_float();
+                self.promote_to_float();
                 self.float += exact_to_f64(unscaled, scale) * (sign as f64);
                 self.positive = true;
             }
@@ -367,7 +367,7 @@ impl AggState {
     }
 
     /// Convert the exact sum to floating point once, folding in `exact`.
-    fn to_float(&mut self) {
+    fn promote_to_float(&mut self) {
         if !self.is_float {
             self.float += exact_to_f64(self.exact, self.scale);
             self.is_float = true;

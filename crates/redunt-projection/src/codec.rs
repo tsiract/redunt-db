@@ -150,7 +150,7 @@ impl<'a> Reader<'a> {
     pub fn string(&mut self) -> Result<String> {
         let len = self.varint()? as usize;
         let raw = read_bytes(self.buf, &mut self.pos, len)?.to_vec();
-        Ok(String::from_utf8(raw).map_err(|e| Error::Corrupt(e.to_string()))?)
+        String::from_utf8(raw).map_err(|e| Error::Corrupt(e.to_string()))
     }
 
     /// Read a length-prefixed byte string.

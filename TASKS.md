@@ -8,78 +8,78 @@ behind approval and are not started.
 
 Core deep-dives:
 
-- [x] `docs/research/mongodb.md`
-- [x] `docs/research/postgresql.md`
-- [x] `docs/research/yugabytedb.md`
-- [x] `docs/research/cockroachdb.md`
-- [x] `docs/research/materialize.md`
-- [x] `docs/research/scylladb.md`
-- [x] `docs/research/foundationdb.md`
-- [x] `docs/research/tikv.md`
-- [x] `docs/research/storage-engine-comparison.md`
+- [x] `docs/inspirations/mongodb.md`
+- [x] `docs/inspirations/postgresql.md`
+- [x] `docs/inspirations/yugabytedb.md`
+- [x] `docs/inspirations/cockroachdb.md`
+- [x] `docs/inspirations/materialize.md`
+- [x] `docs/inspirations/scylladb.md`
+- [x] `docs/inspirations/foundationdb.md`
+- [x] `docs/inspirations/tikv.md`
+- [x] `docs/inspirations/storage-engine-comparison.md`
 
 Additional systems (`PLAN.md` §3.8):
 
-- [x] `docs/research/tidb.md`
-- [x] `docs/research/rocksdb.md`
-- [x] `docs/research/cassandra.md`
-- [x] `docs/research/redis.md`
-- [x] `docs/research/surrealdb.md`
-- [x] `docs/research/ferretdb.md`
-- [x] `docs/research/duckdb.md`
-- [x] `docs/research/singlestore.md`
-- [x] `docs/research/pinot.md`
-- [x] `docs/research/clickhouse.md`
+- [x] `docs/inspirations/tidb.md`
+- [x] `docs/inspirations/rocksdb.md`
+- [x] `docs/inspirations/cassandra.md`
+- [x] `docs/inspirations/redis.md`
+- [x] `docs/inspirations/surrealdb.md`
+- [x] `docs/inspirations/ferretdb.md`
+- [x] `docs/inspirations/duckdb.md`
+- [x] `docs/inspirations/singlestore.md`
+- [x] `docs/inspirations/pinot.md`
+- [x] `docs/inspirations/clickhouse.md`
 
 Cross-system synthesis:
 
-- [x] `docs/research/feature-analysis-matrix.md` — piece-by-piece feature analysis of every reference system (Part A: 10 cross-cutting matrices; Part B: 12 trade-off analyses; Part C: ReduntDB feature inventory; Part D: `PLAN.md` §13 Q1–Q37 traceability; Gaps & open questions).
+- [x] `docs/inspirations/feature-analysis-matrix.md` — piece-by-piece feature analysis of every reference system (Part A: 10 cross-cutting matrices; Part B: 12 trade-off analyses; Part C: ReduntDB feature inventory; Part D: `PLAN.md` §13 Q1–Q37 traceability; Gaps & open questions).
 
 ## B. Architecture specification (Deliverable B)
 
-- [x] `docs/architecture/reduntdb-overview.md` (canonical)
-- [x] `docs/architecture/data-model.md`
-- [x] `docs/architecture/record-format.md`
-- [x] `docs/architecture/storage-engine.md`
-- [x] `docs/architecture/indexing.md`
-- [x] `docs/architecture/transaction-model.md`
-- [x] `docs/architecture/projection-engine.md`
-- [x] `docs/architecture/query-execution.md`
-- [x] `docs/architecture/distributed-architecture.md`
-- [x] `docs/architecture/partitioning.md`
-- [x] `docs/architecture/replication.md`
-- [x] `docs/architecture/rust-architecture.md`
-- [x] `docs/architecture/phase-1-roadmap.md` (Deliverable F)
-- [x] `docs/architecture/recovery.md`
+- [x] `docs/plans/architecture/reduntdb-overview.md` (canonical)
+- [x] `docs/plans/architecture/data-model.md`
+- [x] `docs/plans/architecture/record-format.md`
+- [x] `docs/plans/architecture/storage-engine.md`
+- [x] `docs/plans/architecture/indexing.md`
+- [x] `docs/plans/architecture/transaction-model.md`
+- [x] `docs/plans/architecture/projection-engine.md`
+- [x] `docs/plans/architecture/query-execution.md`
+- [x] `docs/plans/architecture/distributed-architecture.md`
+- [x] `docs/plans/architecture/partitioning.md`
+- [x] `docs/plans/architecture/replication.md`
+- [x] `docs/plans/architecture/rust-architecture.md`
+- [x] `docs/plans/architecture/phase-1-roadmap.md` (Deliverable F)
+- [x] `docs/plans/architecture/recovery.md`
 
 ## C. Architecture Decision Records (Deliverable E)
 
-- [x] `docs/decisions/ADR-001-storage-engine.md`
-- [x] `docs/decisions/ADR-002-record-identifiers.md`
-- [x] `docs/decisions/ADR-003-record-format.md`
-- [x] `docs/decisions/ADR-004-indexing.md`
-- [x] `docs/decisions/ADR-005-transaction-model.md`
-- [x] `docs/decisions/ADR-006-projection-engine.md`
-- [x] `docs/decisions/ADR-007-partitioning.md`
-- [x] `docs/decisions/ADR-008-concurrency-model.md`
+- [x] `docs/plans/decisions/ADR-001-storage-engine.md`
+- [x] `docs/plans/decisions/ADR-002-record-identifiers.md`
+- [x] `docs/plans/decisions/ADR-003-record-format.md`
+- [x] `docs/plans/decisions/ADR-004-indexing.md`
+- [x] `docs/plans/decisions/ADR-005-transaction-model.md`
+- [x] `docs/plans/decisions/ADR-006-projection-engine.md`
+- [x] `docs/plans/decisions/ADR-007-partitioning.md`
+- [x] `docs/plans/decisions/ADR-008-concurrency-model.md`
 
 ## D. Experiment designs (Deliverable C — design portion)
 
-- [x] `docs/experiments/record-storage.md` (Exp. 1)
-- [x] `docs/experiments/indexing.md` (Exp. 2)
-- [x] `docs/experiments/transactions.md` (Exp. 3)
-- [x] `docs/experiments/projections.md` (Exp. 4)
-- [x] `docs/experiments/query-mimic.md` (Exp. 5)
-- [x] `docs/experiments/concurrency.md` (Exp. 6)
-- [x] `docs/experiments/partitioning.md` (Exp. 7)
-- [x] `docs/experiments/replication.md` (Exp. 8)
+- [x] `docs/plans/experiments/record-storage.md` (Exp. 1)
+- [x] `docs/plans/experiments/indexing.md` (Exp. 2)
+- [x] `docs/plans/experiments/transactions.md` (Exp. 3)
+- [x] `docs/plans/experiments/projections.md` (Exp. 4)
+- [x] `docs/plans/experiments/query-mimic.md` (Exp. 5)
+- [x] `docs/plans/experiments/concurrency.md` (Exp. 6)
+- [x] `docs/plans/experiments/partitioning.md` (Exp. 7)
+- [x] `docs/plans/experiments/replication.md` (Exp. 8)
 
 ## E. Benchmarks (Deliverable D — methodology portion)
 
-- [x] `docs/benchmarks/methodology.md`
-- [x] `docs/benchmarks/environment.md`
-- [x] `docs/benchmarks/results.md` (pending real measurements)
-- [x] `docs/benchmarks/conclusions.md` (pending real measurements)
+- [x] `docs/plans/benchmarks/methodology.md`
+- [x] `docs/plans/benchmarks/environment.md`
+- [x] `docs/plans/benchmarks/results.md` (pending real measurements)
+- [x] `docs/plans/benchmarks/conclusions.md` (pending real measurements)
 
 ## F. Prototype implementation (Deliverable C — code portion) — NOT STARTED
 
@@ -104,3 +104,5 @@ Cross-system synthesis:
 - [x] `Makefile` (dev/kill/check contract)
 - [x] Commit documentation and open the pull request (PR #2)
 - [x] Commit the §3.8 deep-research notes + `feature-analysis-matrix.md`; update `.checkpoint.md`/`TASKS.md` to record the piece-by-piece analysis.
+- [x] Reorganize `docs/` into two tiers — `docs/inspirations/` (reference research) + `docs/plans/` (our architecture/decisions/experiments/benchmarks) — via `git mv`, and rewrite all relative links (0 broken).
+- [x] `docs/plans/README.md` — plans index + master plan mapping `PLAN.md` §17 deliverables A–F to documents.

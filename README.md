@@ -11,7 +11,7 @@ start instead of single-node-then-patch-later.
 > specification, decision records, experiment designs, and benchmark methodology.
 > Runnable Rust prototypes are the next milestone and are **not** present yet.
 > No benchmark results are reported until real measurements exist (see
-> [`docs/benchmarks/results.md`](docs/benchmarks/results.md)).
+> [`docs/plans/benchmarks/results.md`](docs/plans/benchmarks/results.md)).
 
 ## The core idea
 
@@ -47,34 +47,35 @@ redunt-db/
 ├── PLAN.md               # the Phase 0 specification driving this work
 ├── LICENSE
 ├── docs/
-│   ├── research/         # reference-system deep-dives + cross-system feature matrix
-│   ├── architecture/     # the ReduntDB specification (overview.md is canonical)
-│   ├── decisions/        # ADR-001 .. ADR-008
-│   ├── experiments/      # designs for the eight Phase 0 experiments
-│   └── benchmarks/       # methodology, environment, results, conclusions
-├── crates/               # (planned) modular monolith, see docs/architecture/rust-architecture.md
+│   ├── inspirations/     # reference-system deep-dives + cross-system feature matrix
+│   └── plans/            # our Phase 0 material (index: docs/plans/README.md)
+│       ├── architecture/ # the ReduntDB specification (overview.md is canonical)
+│       ├── decisions/    # ADR-001 .. ADR-008
+│       ├── experiments/  # designs for the eight Phase 0 experiments
+│       └── benchmarks/   # methodology, environment, results, conclusions
+├── crates/               # (planned) modular monolith, see docs/plans/architecture/rust-architecture.md
 ├── examples/             # (planned)
 └── benchmarks/           # (planned)
 ```
 
 ## Where to start reading
 
-1. [`docs/architecture/reduntdb-overview.md`](docs/architecture/reduntdb-overview.md) —
+1. [`docs/plans/architecture/reduntdb-overview.md`](docs/plans/architecture/reduntdb-overview.md) —
    the canonical architecture summary and ADR index. Start here.
-2. [`docs/research/feature-analysis-matrix.md`](docs/research/feature-analysis-matrix.md)
+2. [`docs/inspirations/feature-analysis-matrix.md`](docs/inspirations/feature-analysis-matrix.md)
    — the piece-by-piece cross-system feature analysis (every mechanism in every reference
    system, with a ReduntDB Adopt/Adapt/Avoid/Defer verdict).
-3. [`docs/research/storage-engine-comparison.md`](docs/research/storage-engine-comparison.md)
+3. [`docs/inspirations/storage-engine-comparison.md`](docs/inspirations/storage-engine-comparison.md)
    — why redb is the Phase 1 substrate choice.
-4. [`docs/architecture/projection-engine.md`](docs/architecture/projection-engine.md) —
+4. [`docs/plans/architecture/projection-engine.md`](docs/plans/architecture/projection-engine.md) —
    the defining feature of ReduntDB.
-5. [`docs/architecture/phase-1-roadmap.md`](docs/architecture/phase-1-roadmap.md) —
+5. [`docs/plans/architecture/phase-1-roadmap.md`](docs/plans/architecture/phase-1-roadmap.md) —
    how the design becomes a real database.
 6. [`TASKS.md`](TASKS.md) and [`.checkpoint.md`](.checkpoint.md) — current progress.
 
 ## Design principles
 
-See [`docs/architecture/reduntdb-overview.md`](docs/architecture/reduntdb-overview.md#11-fundamental-design-principles)
+See [`docs/plans/architecture/reduntdb-overview.md`](docs/plans/architecture/reduntdb-overview.md#11-fundamental-design-principles)
 for the full list. In short: flat-first storage; no mandatory FKs or JOINs; no required
 normalization; UUIDv7 identities; projections as first-class objects; incremental over
 recomputation; strong guarantees where promised and configurable consistency for derived

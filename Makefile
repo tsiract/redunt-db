@@ -40,7 +40,7 @@ help:
 dev: kill
 ifeq ($(WORKSPACE_READY),)
 	@echo "[make dev] No Cargo.toml found: ReduntDB is in the Phase 0 documentation stage."
-	@echo "[make dev] Rust prototypes have not been scaffolded yet. See docs/architecture/phase-1-roadmap.md."
+	@echo "[make dev] Rust prototypes have not been scaffolded yet. See docs/plans/architecture/phase-1-roadmap.md."
 else
 	@echo "[make dev] building workspace..."
 	@$(CARGO) build -p redunt-server
@@ -91,7 +91,7 @@ endif
 bench:
 ifeq ($(WORKSPACE_READY),)
 	@echo "[make bench] No Cargo.toml found: benchmarks not implemented yet."
-	@echo "[make bench] See docs/benchmarks/methodology.md (no results until real runs exist)."
+	@echo "[make bench] See docs/plans/benchmarks/methodology.md (no results until real runs exist)."
 else
 	@$(CARGO) bench
 endif

@@ -33,7 +33,7 @@ Additional systems (`PLAN.md` §3.8):
 
 Cross-system synthesis:
 
-- [x] `docs/research/feature-analysis-matrix.md` — piece-by-piece feature analysis of every reference system (Part A: 10 cross-cutting matrices; Part B: 12 trade-off analyses; Part C: ReduntDB feature inventory; Gaps & open questions).
+- [x] `docs/research/feature-analysis-matrix.md` — piece-by-piece feature analysis of every reference system (Part A: 10 cross-cutting matrices; Part B: 12 trade-off analyses; Part C: ReduntDB feature inventory; Part D: `PLAN.md` §13 Q1–Q37 traceability; Gaps & open questions).
 
 ## B. Architecture specification (Deliverable B)
 

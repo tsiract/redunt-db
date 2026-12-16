@@ -463,6 +463,84 @@ M1–M10) and the ADRs.
 
 ---
 
+## Part D — PLAN.md §13 question traceability
+
+`PLAN.md` §13 requires Phase 0 to **resolve or explicitly defer** 37 research questions
+(storage, transactions, projections, indexing, distribution, execution). Every question is
+mapped below to the record that resolves it or the deferral that carries it, so nothing in
+the specification is silently unanswered. "Resolution" is the deciding doc; "Status" is
+`Resolved` (decided, possibly provisional), `Provisional` (decided but experiment-gated), or
+`Deferred` (out of Phase 0/1 scope, tracked).
+
+**Storage**
+
+| # | Question (`PLAN.md` §13) | Resolution | Status |
+|---|---|---|---|
+| 1 | RocksDB vs redb vs Fjall vs custom? | ADR-001 — redb for Phase 1 behind `StorageEngine` trait | Provisional |
+| 2 | LSM-first or B-tree-first? | ADR-001, storage-engine §8.2 — B-tree (redb) now; LSM retained as measured alternative | Provisional |
+| 3 | Binary record encoding? | ADR-003, `RF-1` — compact typed binary + CRC32 | Provisional |
+| 4 | Schema evolution? | data-model `DM-2` — versioned + tombstoning, full tooling later | Resolved (Phase 1) |
+| 5 | Large values? | record-format §8 — out-of-line overflow (TOAST-like) | Resolved |
+
+**Transactions**
+
+| # | Question (`PLAN.md` §13) | Resolution | Status |
+|---|---|---|---|
+| 6 | Default transaction scope? | `TXN-4`, ADR-005 — scopes 1–3 (record / partition / same-node) | Resolved |
+| 7 | Practical isolation guarantees? | ADR-005 — snapshot isolation; serializable deferred | Resolved |
+| 8 | Distributed transactions initially? | `TXN-4` — deferred (post-Phase 1) | Deferred |
+| 9 | Source txn ↔ async projections? | `TXN-5`, `DR-006.3`, projection-engine §5 — named sync modes + lag metadata | Resolved |
+| 10 | Crash recovery? | `TXN-2`, recovery.md — WAL replay + torn-tail truncate | Resolved |
+
+**Projections**
+
+| # | Question (`PLAN.md` §13) | Resolution | Status |
+|---|---|---|---|
+| 11 | Projection dependency representation? | `DR-006.2`, projection-engine §2 — lineage graph | Resolved |
+| 12 | Column lineage? | projection-engine §2 — column-lineage catalog | Resolved |
+| 13 | Incremental updates? | `DR-006.2` — delta-based maintenance | Resolved |
+| 14 | High-fan-out updates? | projection-engine §3B; Gaps #17 — bounded decomposable aggregates | Provisional |
+| 15 | Backfill coexisting with live writes? | projection-engine §9 — blue/green backfill | Resolved |
+| 16 | Projection schema changes? | projection-engine; Gaps #22 — new-column backfill tooling | Provisional |
+| 17 | Projection lag exposed? | projection-engine §5.3 — mandatory lag metadata | Resolved |
+| 18 | Query-backed fields representation? | `QE-2`, `DR-006.4`; Gaps #24 — dedicated API | Resolved |
+| 19 | Projections own partition strategy? | projection-engine §11 — colocation by anchor key | Resolved |
+| 20 | Projection rebuilds safely? | projection-engine §9 — blue/green rebuild | Resolved |
+
+**Indexing**
+
+| # | Question (`PLAN.md` §13) | Resolution | Status |
+|---|---|---|---|
+| 21 | Which index types first? | `IDX-2` — primary-ID, hash, ordered (composite/covering as ordered extensions) | Resolved |
+| 22 | Index updates ↔ WAL? | `IDX-4`, `IDX-6` — commit-time maintenance, WAL replay | Resolved |
+| 23 | Indexes local to partitions? | indexing §11; Gaps #20 — keyspace placement open | Provisional |
+| 24 | Index statistics collection? | `IDX-8`, `QE-4`; Gaps #21 — retention/refresh open | Provisional |
+| 25 | Index creation and rebuilding? | `IDX-5` (online build), `IDX-6` (rebuild tool) | Resolved |
+
+**Distribution**
+
+| # | Question (`PLAN.md` §13) | Resolution | Status |
+|---|---|---|---|
+| 26 | How many virtual partitions? | `DR-007.6` — candidate 4096; Gaps #9 | Provisional |
+| 27 | Routing? | `DR-007.7` — rendezvous/HRW + explicit epoch map (`hash % N` disallowed) | Resolved |
+| 28 | Replica placement? | replication §9 — topology-aware placement | Resolved |
+| 29 | Raft per partition group? | ADR-007 — per-partition Raft, RF=3 | Resolved |
+| 30 | Partition migration? | distributed-architecture — snapshot + catch-up + epoch fencing | Resolved |
+| 31 | Large tenants distributed? | `DR-007.8`/`DR-007.9` — bucketing, no forced tenant partitioning | Resolved |
+| 32 | Hot partition detection & split? | `DR-007.6`, partitioning §6.4; Gaps #11 — automatic split deferred | Deferred |
+
+**Execution**
+
+| # | Question (`PLAN.md` §13) | Resolution | Status |
+|---|---|---|---|
+| 33 | Shard-per-core execution? | ADR-008 — yes, shared-nothing | Resolved |
+| 34 | Cross-shard execution? | `QE-5`/`QE-6` — shard-local now; cross-shard deferred | Deferred |
+| 35 | CPU affinity? | ADR-008 — CPU pinning + NUMA-aware | Resolved |
+| 36 | Memory and cache ownership? | ADR-008 — per-shard ownership | Resolved |
+| 37 | Async vs synchronous separation? | ADR-008 — sync local, async at the boundary | Resolved |
+
+---
+
 ## Gaps and open questions
 
 Undecided or provisional items, with current confidence. `[Assumption]` = unvalidated.

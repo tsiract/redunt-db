@@ -14,7 +14,7 @@
 //! `commit_ts` with the bytes inverted, which is order-preserving. This is
 //! recorded as ADR-009, which also corrects `storage-engine.md` §5.2–§5.3.
 
-use redunt_core::codec::write_uvarint;
+use redunt_core::codec::{read_uvarint, write_uvarint};
 use redunt_core::RecordId;
 
 /// Keyspace prefix: MVCC record versions.
@@ -45,6 +45,36 @@ pub fn record_version_key(table_id: u64, id: &RecordId, commit_ts: u64) -> Vec<u
         key.push(!b);
     }
     key
+}
+
+/// Decode a record version key back into `(table_id, record_id, commit_ts)`.
+///
+/// The exact inverse of [`record_version_key`]. Returns `None` when `key` is not a
+/// well-formed record version key — wrong keyspace byte, a truncated key, or
+/// trailing bytes after the fixed-width timestamp — so a caller can use it to
+/// reject foreign key shapes without panicking.
+pub fn parse_record_version_key(key: &[u8]) -> Option<(u64, RecordId, u64)> {
+    if key.first() != Some(&KS_RECORD) {
+        return None;
+    }
+    let mut pos = 1usize;
+    let table_id = read_uvarint(key, &mut pos).ok()?;
+    // 16-byte record id followed by the fixed 8-byte inverted big-endian commit_ts.
+    if key.len() != pos + 16 + 8 {
+        return None;
+    }
+    let mut id_bytes = [0u8; 16];
+    id_bytes.copy_from_slice(&key[pos..pos + 16]);
+    pos += 16;
+    let mut be = [0u8; 8];
+    for (i, b) in key[pos..pos + 8].iter().enumerate() {
+        be[i] = !*b;
+    }
+    Some((
+        table_id,
+        RecordId::from_bytes(id_bytes),
+        u64::from_be_bytes(be),
+    ))
 }
 
 /// The exclusive upper bound for a prefix scan: increments the last non-`0xff` byte.
@@ -101,6 +131,19 @@ mod tests {
         // And the raw encodings must be descending by numeric commit_ts.
         let decoded: Vec<u64> = keys.iter().map(|k| decode_version_ts(k)).collect();
         assert_eq!(decoded, vec![300, 200, 100]);
+    }
+
+    #[test]
+    fn parse_version_key_roundtrips_and_rejects_foreign_keys() {
+        let id = RecordId::from_bytes([0x9a; 16]);
+        let key = record_version_key(7, &id, 123_456);
+        assert_eq!(parse_record_version_key(&key), Some((7, id, 123_456)));
+        // Wrong keyspace / truncated / trailing bytes are rejected, never panicking.
+        assert_eq!(parse_record_version_key(&[0x02, 0x01]), None);
+        assert_eq!(parse_record_version_key(&key[..key.len() - 1]), None);
+        let mut extended = key.clone();
+        extended.push(0x00);
+        assert_eq!(parse_record_version_key(&extended), None);
     }
 
     #[test]

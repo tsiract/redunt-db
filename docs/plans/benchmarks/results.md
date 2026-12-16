@@ -1,12 +1,15 @@
 # ReduntDB — Benchmark Results
 
-> ## Measured results exist for Experiment 1 (record storage + codec) and Experiment 2 (indexing).
-> Two runs are recorded: the **M1/M2 run** (`ENV-ID env-phase0-2026-12-16-a`, Criterion mean
-> estimates) in §3.1/§5.1, and the **Phase 0.2 run** (`ENV-ID env-phase0-2026-12-17-a`) — a
+> ## Measured results exist for Experiment 1 (record storage + codec), Experiment 2 (indexing),
+> ## and Experiment 3 (transactions + WAL).
+> Three runs are recorded: the **M1/M2 run** (`ENV-ID env-phase0-2026-12-16-a`, Criterion mean
+> estimates) in §3.1/§5.1; the **Phase 0.2 run** (`ENV-ID env-phase0-2026-12-17-a`) — a
 > dedicated **p50/p95/p99/max percentile** pass with the redb/Fjall/SQLite/in-memory
-> comparators — in §3.2, §4, and §5. Both environment records are in `environment.md`. Experiment
-> rows for Exp3–Exp7 and the resource measurements remain `pending` (not run) and are left as
-> templates; nothing in this file is estimated or borrowed from another system.
+> comparators — in §3.2, §4, and §5; and the **M3 run** (`ENV-ID env-phase0-2026-12-17-b`) — the
+> single-node transaction engine (WAL + MVCC + OCC) percentile pass — in §6. All environment
+> records are in `environment.md`. Experiment rows for Exp4–Exp7 and the resource measurements
+> remain `pending` (not run) and are left as templates; nothing in this file is estimated or
+> borrowed from another system.
 
 ## 1. No-fabrication policy
 
@@ -80,7 +83,7 @@ not a per-record constant cost. The same "high-severe" signature (19–24 % of C
 appears on encode, decode, *and* **all three** `index_lookup` benches, in **both** runs — so it
 is a property of the shared, un-pinnable 2-vCPU guest (scheduler preemption / noisy neighbours),
 **not** a decode-specific defect. It is recorded here rather than silently dropped; absolute
-tail values from this host are indicative only (see `environment.md` §5).
+tail values from this host are indicative only (see `environment.md` §6).
 
 ## 4. Comparison engines (Experiment 1 — fair comparison, Phase 0.2 percentile pass)
 
@@ -136,7 +139,7 @@ throughput is ops/s (rows/s for scans).
 - in-memory is **not** durable and is a **lower bound**, never a comparison "win".
 - All runs are single-threaded, warm-cache, on a **shared, un-pinnable 2-vCPU guest**; absolute
   values are indicative and best used for **relative** comparison within this run
-  (`environment.md` §5).
+  (`environment.md` §6).
 - **RocksDB was not run** — it is **out of scope on this host** (C++ build + ~2.1 GiB free disk;
   see §11 and `environment.md` §3). No RocksDB row is fabricated.
 - Raw output: `docs/plans/benchmarks/raw/storage-compare-phase0-2026-12-17.txt`.
@@ -176,12 +179,77 @@ expected result and the first measured evidence for the "index write overhead" q
 
 ## 6. Transactions and WAL (Experiment 3)
 
-| Experiment | Workload | Dataset | Engine/Config | p50 | p95 | p99 | Throughput | Notes |
-|------------|----------|---------|---------------|-----|-----|-----|------------|-------|
-| Exp3 | WAL throughput | — | fsync policy TBD | pending | pending | pending | pending | not run |
-| Exp3 | commit (atomic batch) | 1M | snapshot isolation | pending | pending | pending | pending | not run |
-| Exp3 | abort | — | optimistic CC | pending | pending | pending | pending | not run |
-| Exp3 | crash recovery time | 1M | WAL replay | — | — | — | — | recovery time TBD |
+**Measured** — `ENV-ID env-phase0-2026-12-17-b`; the M3 single-node transaction engine
+(`redunt-tx`: WAL + MVCC record versions + optimistic concurrency control). Bench:
+`crates/redunt-bench/benches/transactions.rs`, a dedicated percentile pass (nearest-rank over
+raw per-operation samples) mirroring the `storage_compare` conventions. Raw output:
+`docs/plans/benchmarks/raw/transactions-m3-2026-12-17.txt`; command:
+`cargo bench -p redunt-bench --bench transactions`.
+
+Durability ordering actually implemented and exercised here: append the transaction's
+`Begin`/`Put`/`Delete` frames → append the `Commit` marker → **`fsync` the WAL** → apply the
+batch to the storage engine → publish the new `visible_ts` → return success. A commit is
+acknowledged **only after** its WAL durability barrier completes. The in-memory engine still
+pays the WAL `fsync` (the WAL is the durability substrate); it is shown as a lower bound for
+the engine-side cost, **not** as a durable engine.
+
+| Experiment | Workload | n | Engine/Config | p50 µs | p90 µs | p95 µs | p99 µs | Throughput | Notes |
+|------------|----------|--:|---------------|-------:|-------:|-------:|-------:|-----------:|-------|
+| Exp3 | begin + commit (empty, read-only tx) | 200,000 | memory, no WAL write | 0.05 | 0.06 | 0.06 | 0.06 | 18,513,352 tx/s | no frame, no `fsync`; pure MVCC/tx bookkeeping |
+| Exp3 | single-record tx | 100 | memory, WAL `fsync`/tx | 627.53 | 715.86 | 758.14 | 819.70 | 1,552 tx/s | one commit frame + one WAL `fsync` per tx |
+| Exp3 | single-record tx | 100 | redb, WAL `fsync` + redb commit | 923.22 | 1139.13 | 1344.96 | 1405.81 | 1,034 tx/s | **two** durability barriers per tx (WAL `fsync` + redb commit) |
+| Exp3 | multi-record tx (10 inserts) | 100 | memory, WAL `fsync`/tx | 662.30 | 732.45 | 782.48 | 803.71 | 1,475 tx/s | one WAL sync amortised over 10 records |
+| Exp3 | batch commit (10,000 rows, one tx) | 10,000 | memory, one WAL `fsync` | — | — | — | — | 352,791 rows/s | a single durability barrier for the whole batch |
+| Exp3 | snapshot read (MVCC chain scan) | 50,000 | memory | 0.41 | 0.45 | 0.47 | 0.54 | 2,368,808 reads/s | one bounded range scan per read (ADR-009 key order) |
+| Exp3 | concurrent readers ×4 | 80,000 | memory | 0.80 | 0.86 | 0.88 | 0.94 | 696,979 reads/s | 4 threads × 20,000; **readers take no lock** |
+| Exp3 | concurrent writers ×4 | 100 | memory | 632.94 | 928.16 | 1130.79 | 37011.82 | 565 tx/s | 4 threads × 25 disjoint commits; see serialization note below |
+| Exp3 | mixed reads | 40,000 | memory | 0.79 | 0.84 | 0.86 | 0.91 | 1,257,654 reads/s | 2 readers × 20,000 while 2 writers commit |
+| Exp3 | mixed writes | 50 | memory | 633.83 | 871.09 | 1439.55 | 18573.41 | 930 tx/s | 2 writers × 25 commits against concurrent readers |
+| Exp3 | WAL append only (no sync) | 1,119,872 B | raw `Wal::append_frames` | — | — | — | — | 69,812,538 bytes/s | serialize + write path only, no `fsync` |
+| Exp3 | WAL sync once | 1 | one `fsync` over 1,119,872 B | — | — | — | — | 378 syncs/s | one durability barrier ≈ 2.65 ms |
+| Exp3 | WAL commit sync (per-tx append + `fsync`) | 10,000 | raw WAL | 2206.68 | 2211.77 | 2217.78 | 2642.87 | 457 commits/s | the durability overhead a single commit pays on this host |
+| Exp3 | recovery (replay from WAL) | 1,000 | memory engine, WAL-only | — | — | — | — | 2,470,734 rec/s | 83,980-byte WAL; committed=1, discarded=0 |
+| Exp3 | recovery (replay from WAL) | 5,000 | memory engine, WAL-only | — | — | — | — | 2,348,574 rec/s | 419,980-byte WAL; committed=1, discarded=0 |
+| Exp3 | recovery (replay from WAL) | 20,000 | memory engine, WAL-only | — | — | — | — | 1,373,145 rec/s | 1,691,788-byte WAL; committed=1, discarded=0 |
+
+**Process memory (RSS).** Benchmark process `VmRSS` at start = **1,300 KiB** → end =
+**10,484 KiB** (delta ≈ 9.2 MiB) across the whole `transactions` bench. This does not include
+the separate recovery child processes (which exit between measurements).
+
+**Comparison against the Phase 0.2 baseline (`env-phase0-2026-12-17-a`).** The Phase 0.2 redb
+`insert_single` row was **p50 3077.3 µs / 357 ops/s** (one durable commit per write). The M3
+redb `single_record_tx` row is **p50 923.22 µs / 1,034 tx/s** — but the workloads are **not
+directly comparable**: Phase 0.2 measured raw redb point-insert commits into the shared record
+table, whereas M3 measures a full logical transaction (WAL frame + WAL `fsync` + apply to redb +
+redb commit). The two figures are recorded side by side for transparency, not as a claimed
+speed-up. The one cross-checkable constant is the **host `fsync` latency**: Phase 0.2 measured
+Fjall `fdatasync` at ≈2,206 µs; M3 measures the raw WAL per-commit `fsync` at **p50 2,206.68 µs**
+— two independent measurements agreeing, which corroborates that the durability barrier (not
+the code) dominates every committed-write row on this guest.
+
+**Caveats (must travel with this table).**
+
+- **Single-node only.** These are one-process, single-node transactions; there is no
+  distributed commit, no replication, and no cross-node coordination (all explicitly out of
+  scope for M3).
+- **Serialization points.** Commits serialize on one manager-level `commit_lock` critical
+  section (assign commit-`ts` → append WAL → `fsync` → apply → publish). The
+  `concurrent_writers ×4` p99 (37,011 µs) reflects queueing behind that section plus the
+  shared `fsync`; readers are lock-free and scale independently (`concurrent_readers ×4`
+  ≈697k reads/s vs ≈2.37M reads/s single-threaded — throughput drops because the guest has only
+  2 logical cores, not because of a read lock). No global lock spans the whole database; the
+  only cross-transaction lock is the commit critical section.
+- **In-memory rows are lower bounds, not durability results.** They include the WAL `fsync`
+  but not a durable engine commit; the redb rows pay both barriers.
+- **Shared, un-pinnable 2-vCPU guest.** Absolute values are indicative and best compared
+  **within** this run (`environment.md` §6). Tail outliers (e.g. writer p99) are the same
+  scheduler-preemption artifact documented in §3.2.
+- **Process-crash, not power-loss.** Recovery is demonstrated with real child-process
+  termination (`SIGABRT`) in `crates/redunt-tx/tests/recovery.rs`; power-loss durability is
+  **not** claimed (no battery-backed/`O_DIRECT` test environment here).
+- **No garbage collection.** Version cleanup is **not** implemented (deliberate — snapshot
+  safety must be demonstrated first); recovery replay rates therefore include every retained
+  version.
 
 ## 7. Projections (Experiment 4)
 

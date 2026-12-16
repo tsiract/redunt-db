@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/redunt-core",
     "crates/redunt-storage",
+    "crates/redunt-tx",
     "crates/redunt-index",
     "crates/redunt-server",
     "crates/redunt-bench",

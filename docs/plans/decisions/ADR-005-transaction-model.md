@@ -3,6 +3,9 @@
 ## Status
 
 **Provisional** (matches the canonical overview, `reduntdb-overview.md` §3 / ADR index).
+**Partially implemented by M3** — single-node local scopes (1–2) now have a working
+implementation in `crates/redunt-tx`; see "Implementation status (M3)" below. The decision
+itself is unchanged.
 
 ## Decision metadata
 
@@ -15,6 +18,25 @@
 | Deciders | Phase 0 architecture team — Principal Database Architect; Distributed Systems Engineer; Storage Engine Engineer; Rust Systems Programmer; Database Performance Researcher |
 | Related | ADR-001 (storage engine), ADR-006 (projection engine), ADR-007 (partitioning), ADR-008 (concurrency) |
 | Supersedes | — |
+
+## Implementation status (M3)
+
+M3 built the first single-node transaction engine in the new `redunt-tx` crate (WAL + MVCC
+record versions + OCC), realizing the decision above for **local scopes 1–2** without changing
+it. What is implemented and measured:
+
+| Decision point | M3 implementation | Evidence |
+|----------------|-------------------|----------|
+| MVCC snapshot version chains, deletes as tombstones | `record_version_key` = `record_prefix` + inverted big-endian `commit_ts` (ADR-009); `FLAG_TOMBSTONE`; read at a snapshot `ts` returns the newest version `<= ts` | `crates/redunt-tx/tests/mvcc.rs` |
+| Length-prefixed, CRC-protected WAL frames with torn-tail recovery | `crates/redunt-tx/src/wal.rs`; `WAL_FORMAT_VERSION = 1`; torn tail discarded/truncated, mid-log corruption is a hard error | `wal.rs` unit tests; `tests/recovery.rs` |
+| OCC: write-write conflicts abort and retry (first-committer-wins) | validate-on-commit; `TxError::Conflict`; per-record conflict, deterministic rejection | `crates/redunt-tx/tests/occ.rs` |
+| Durability ordering: WAL `fsync` **before** the commit becomes visible/acknowledged | append `Begin`/`Put`/`Delete` → `Commit` marker → `fsync` WAL → apply → publish `visible_ts` → ack | `manager.rs`; `tests/recovery.rs` (child-process `SIGABRT`) |
+| Snapshot isolation (not serializability) | honored — SI only; serializable + distributed commit remain deferred | `tests/occ.rs`, `tests/mvcc.rs` |
+
+Documented M3 limitations (see `results.md` §6 and `.checkpoint.md`): no garbage collection
+(snapshot safety must be demonstrated first); commit serializes on one manager-level commit
+critical section; **process-crash** recovery is demonstrated, **power-loss** durability is not
+claimed; no distributed commit.
 
 ## Context / Problem
 

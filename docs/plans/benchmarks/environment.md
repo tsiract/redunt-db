@@ -180,17 +180,55 @@ is identical to §2** (same reported model, caches, OS, kernel, `rustc`/`cargo`,
 > produces true **p50/p90/p95/p99/max** latency (nearest-rank over raw per-operation samples),
 > so the p50/p95/p99 columns of `results.md` §4–§5 are measured, not `not produced`.
 
-## 4. State of the current host
+## 4. Run environment record — `env-phase0-2026-12-17-b` (M3 transaction/WAL run)
+
+**ENV-ID: `env-phase0-2026-12-17-b`** (frozen; used by `results.md` §6). This is the run that
+produced the single-node transaction-engine percentile pass (`transactions` bench:
+`redunt-tx` WAL + MVCC + OCC).
+
+The sandbox was rescheduled onto a **different guest of the same host family** than
+`env-phase0-2026-12-17-a`, so a new `ENV-ID` is assigned rather than editing the old one. Only
+the fields that differ are listed; **every CPU/cache/OS/kernel/toolchain field not listed here
+is identical to §2/§3** (same reported model, caches, OS, kernel, `rustc`/`cargo`, and target).
+
+| Field | Value | How captured |
+|-------|-------|--------------|
+| ENV-ID | `env-phase0-2026-12-17-b` | assigned |
+| Date recorded | 2026-12-17 (local, Asia/Shanghai) | run date |
+| Hostname / identifier | `all-in-one-16-vci-djj8j` | `hostname` |
+| Cloud / bare-metal | Virtualized guest (QEMU/KVM) on a shared platform | `uname -a` |
+| CPU model | Intel(R) Xeon(R) Platinum 8457C | bench `env_meta()` (`/proc/cpuinfo`) |
+| Logical threads / cores | 2 (`nproc` = 2) / 1 core per socket | `nproc`, bench output |
+| Total RAM | 3.8 GiB (≈973 MiB free, ≈3.0 GiB available at capture) | `free -h` |
+| Disk | `vda` virtio, ext4 at `/workspace`; 40 GiB total, **≈1.8 GiB free (96% used)** | `df -h /workspace` |
+| Kernel | 5.15.120.byteatom-ck.16 | `uname -a` |
+| OS | Ubuntu 24.04.5 LTS (Noble Numbat) | `/etc/os-release` |
+
+### 4.1 Benchmark configuration for the M3 run
+
+| Field | Value |
+|-------|-------|
+| Bench | `crates/redunt-bench/benches/transactions.rs` (percentile pass, `harness = false`) |
+| Command | `cargo bench -p redunt-bench --bench transactions` |
+| Engine under test | `redunt-tx::TransactionManager` over `MemoryStore` (lower bound) and `RedbStore` (durable) |
+| Durability ordering | append `Begin`/`Put`/`Delete` frames → append `Commit` marker → `fsync` WAL → apply to engine → publish `visible_ts` → ack |
+| Percentiles | nearest-rank over raw per-operation samples (`redunt_bench::stats`) |
+| Raw output | `docs/plans/benchmarks/raw/transactions-m3-2026-12-17.txt` |
+| Recovery harness | `crates/redunt-tx/tests/recovery.rs` — real child processes (`SIGABRT` via `REDUNT_FAULT_POINT`) |
+
+## 5. State of the current host
 
 - The host is **characterized** as of `env-phase0-2026-12-17-a` (see §3); the earlier
-  `env-phase0-2026-12-16-a` record (§2) remains frozen for the M1/M2 runs.
-- It is a **constrained, shared 2-vCPU / 3.8 GiB guest with ~2.1 GiB free disk**; heavy C++
+  `env-phase0-2026-12-16-a` record (§2) remains frozen for the M1/M2 runs, and the M3 run is
+  recorded under `env-phase0-2026-12-17-b` (§4).
+- It is a **constrained, shared 2-vCPU / 3.8 GiB guest with ~2 GiB free disk**; heavy C++
   substrates (RocksDB) and 10M-row datasets are **not feasible** here and are documented as
   out-of-scope limitations rather than silently skipped (see `results.md` §4, §11).
-- The measured runs are recorded in `results.md` §3 (M1/M2, `env-phase0-2026-12-16-a`) and
-  §4–§5 (Phase 0.2, `env-phase0-2026-12-17-a`).
+- The measured runs are recorded in `results.md` §3 (M1/M2, `env-phase0-2026-12-16-a`),
+  §4–§5 (Phase 0.2, `env-phase0-2026-12-17-a`), and §6 (M3 transactions/WAL,
+  `env-phase0-2026-12-17-b`).
 
-## 5. Minimizing noise (guidance)
+## 6. Minimizing noise (guidance)
 
 Benchmark quality depends on the host being in a stable, known state:
 

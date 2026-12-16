@@ -3,8 +3,9 @@
 Legend: `[x]` done · `[~]` in progress · `[ ]` todo · `[!]` blocked.
 Scope note: the earlier "documentation first" directive is **superseded**. Documentation is
 complete; a Phase 0 **execution** directive authorized the Rust prototypes, which have now
-started — M1 (record storage) and M2 (indexing) are implemented and measured. Later milestones
-(transactions, projections, query, partitioning, replication) are still not started.
+started — M1 (record storage), M2 (indexing), and **M3 (single-node transactions + crash
+recovery)** are implemented; M3 is measured. Later milestones (projections, query,
+partitioning, replication) are still not started.
 
 ## A. Research (Deliverable A — §3 systems + §3.8 additional systems)
 
@@ -80,19 +81,20 @@ Cross-system synthesis:
 ## E. Benchmarks (Deliverable D — methodology portion)
 
 - [x] `docs/plans/benchmarks/methodology.md`
-- [x] `docs/plans/benchmarks/environment.md` (now records two `ENV-ID`s: `env-phase0-2026-12-16-a`, `env-phase0-2026-12-17-a`)
-- [x] `docs/plans/benchmarks/results.md` (Exp1 storage + codec, Exp2 indexing measured, §3–§5; other rows pending)
+- [x] `docs/plans/benchmarks/environment.md` (now records three `ENV-ID`s: `env-phase0-2026-12-16-a`, `env-phase0-2026-12-17-a`, `env-phase0-2026-12-17-b`)
+- [x] `docs/plans/benchmarks/results.md` (Exp1 storage + codec, Exp2 indexing, **Exp3 transactions/WAL** measured — §3–§6; Exp4–Exp7 pending)
 - [x] `docs/plans/benchmarks/conclusions.md` (findings F1–F7 + limitations recorded; remaining questions pending)
 
-## F. Prototype implementation (Deliverable C — code portion) — IN PROGRESS (M1 + M2 + Phase 0.2 done)
+## F. Prototype implementation (Deliverable C — code portion) — IN PROGRESS (M1 + M2 + Phase 0.2 + M3 done)
 
 - [x] Scaffold Rust workspace (`Cargo.toml`, `Cargo.lock`, `crates/`, `rust-toolchain.toml`)
 - [x] `Makefile` with `dev`, `kill`, `check`, `test`, `bench`, `clean` (active; no docs-stage no-ops)
 - [x] `redunt-core` (UUIDv7 IDs, values, schema, codec, record) — record format v1
 - [x] `redunt-storage` (engine trait, keyspace, record store, in-memory + redb substrate)
 - [x] `redunt-index` (canonical order-preserving `IndexKey`, ordered + hash indexes)
+- [x] `redunt-tx` (WAL + MVCC record versions + OCC transactions) — **M3**
 - [x] `redunt-server` (binary; Phase 0 dev harness behind `make dev`; no wire protocol yet)
-- [x] `benches/` (Criterion) — `record_codec`, `index_lookup`, `storage_compare` (vs in-memory, redb, Fjall, SQLite)
+- [x] `benches/` (Criterion) — `record_codec`, `index_lookup`, `storage_compare` (vs in-memory, redb, Fjall, SQLite), `transactions` (M3)
 - [x] `make check` green end-to-end (fmt + clippy `-D warnings` + build + tests)
 
 ### F.1 Phase 0.2 — storage & index validation
@@ -109,9 +111,40 @@ Cross-system synthesis:
 - [x] **ADR-009** (version-key encoding) + correction of `storage-engine.md` §5.2–§5.4
 - [ ] Larger tiers (100k / 1M / 10M) and concurrency/recovery-crash runs
 
+### F.2 M3 — single-node transactions & crash recovery
+
+Delivered in the new `redunt-tx` crate (`crates/redunt-tx`); single-node, scopes 1–2 only.
+
+- [x] **Step 2 — versioned WAL** (`src/wal.rs`): file header `WAL_MAGIC`+version, length-prefixed
+  CRC32 frames, explicit record types (`Begin`/`Put`/`Delete`/`Commit`/`Abort`/`Checkpoint`),
+  transaction ids, deterministic ordering, torn-tail vs mid-log corruption distinction,
+  replay, safe truncated/corrupted tails. 11 unit tests.
+- [x] **Step 3 — atomic transactions** (`src/tx.rs`): typed API — begin, read, insert,
+  insert_with_id, update, delete, commit, rollback; all-or-nothing commit; failed commit aborts
+  cleanly. 14 tests (`tests/transactions.rs`).
+- [x] **Step 4 — MVCC & snapshot reads** (`src/manager.rs`, ADR-009 key encoding): multiple
+  committed versions, snapshot `ts` boundary, readers never see uncommitted writes, tombstones.
+  7 tests (`tests/mvcc.rs`).
+- [x] **Step 5 — OCC** (`src/manager.rs`): write-write conflict detection (first-committer-wins),
+  deterministic `TxError::Conflict`, concurrent reader/writer tests. 8 tests (`tests/occ.rs`).
+- [x] **Step 6 — crash & recovery harness** (`src/bin/fault_driver.rs` + `src/fault.rs` +
+  `tests/recovery.rs`): **real child processes** (`SIGABRT` via `REDUNT_FAULT_POINT`) terminated
+  at defined boundaries (before WAL write, after begin, after WAL sync before apply, after
+  apply, during replay, during checkpoint); corruption/repeat-recovery/truncated-tail tests.
+  11 tests.
+- [x] **Step 7 — benchmarks** (`crates/redunt-bench/benches/transactions.rs`): begin/commit,
+  single/multi-record tx, batch commit, snapshot reads, concurrent readers/writers, mixed
+  workload, WAL throughput + sync overhead, recovery vs WAL size; percentiles + throughput +
+  RSS + env metadata; recorded in `results.md` §6 (`env-phase0-2026-12-17-b`).
+- [x] Durability ordering (WAL `fsync` before visibility/ack) implemented and documented
+- [x] ADR-005 "Implementation status (M3)" + guarantee ledger kept honest (SI only, no GC, no
+  distributed commit; process-crash ≠ power-loss)
+- [ ] **Deferred (out of scope):** garbage collection / version reclamation; group commit;
+  serializable isolation; distributed commit (scopes 4–5)
+
 Then the later milestones:
 
-- [ ] `redunt-storage`: WAL + transactions (snapshot isolation) — **M3**
+- [x] `redunt-tx`: WAL + transactions (snapshot isolation) — **M3**
 - [ ] `redunt-query` (filter + query-backed field execution) — M5
 - [ ] `redunt-projection` (lineage, backfill, incremental maintenance) — M4
 - [ ] `redunt-partition` (virtual partitions, placement, epochs) — M7

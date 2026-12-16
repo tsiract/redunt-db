@@ -11,6 +11,7 @@ publish = false
 redunt-core = { path = "../redunt-core" }
 redunt-storage = { path = "../redunt-storage" }
 redunt-index = { path = "../redunt-index" }
+redunt-tx = { path = "../redunt-tx" }
 
 [dev-dependencies]
 criterion = { workspace = true }
@@ -28,4 +29,8 @@ harness = false
 
 [[bench]]
 name = "index_lookup"
+harness = false
+
+[[bench]]
+name = "transactions"
 harness = false

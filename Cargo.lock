@@ -791,6 +791,7 @@ dependencies = [
  "redunt-core",
  "redunt-index",
  "redunt-storage",
+ "redunt-tx",
  "rusqlite",
  "tempfile",
 ]
@@ -834,6 +835,17 @@ dependencies = [
  "proptest",
  "redb",
  "redunt-core",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "redunt-tx"
+version = "0.0.0"
+dependencies = [
+ "crc32fast",
+ "redunt-core",
+ "redunt-storage",
  "tempfile",
  "thiserror",
 ]

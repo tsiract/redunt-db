@@ -94,7 +94,7 @@ finding is a real property of **this host/run**, not a general cross-system rank
 - **`batch_insert` and `recovery` are single-sample** — no percentiles, no error bars.
 - **RocksDB was not run** (C++ build + ~2.1 GiB free disk). No result is inferred for it.
 - **Absolute values are host-specific**; use them for **relative** comparison within this run
-  only (`environment.md` §5). The sandbox has since been rescheduled onto a different guest of
+  only (`environment.md` §6). The sandbox has since been rescheduled onto a different guest of
   the same family, which is exactly why a new `ENV-ID` was assigned.
 - **Unresolved questions:** (i) does F1/F2 hold at 1M/10M scale and with a real WAL (Exp3)? (ii)
   is Fjall's reopen cost (F4) amortizable or structural? (iii) does the near-linear index-write

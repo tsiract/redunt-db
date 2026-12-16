@@ -35,5 +35,5 @@ pub use definition::{
     AggFunc, Expr, FieldOrigin, IndexDef, JoinKey, LineageEntry, OutputField, ProjectionDefinition,
     ProjectionId, ProjectionKind, ProjectionName, Relation, SourceRef,
 };
-pub use engine::{BuildStats, MaintenanceOutcome, ProjectionEngine, SyncMode};
+pub use engine::{BuildStats, LagMetadata, MaintenanceOutcome, ProjectionEngine, SyncMode};
 pub use error::{Error, Result};

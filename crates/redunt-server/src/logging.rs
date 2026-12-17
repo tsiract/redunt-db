@@ -80,8 +80,8 @@ fn parse_format(raw: &str) -> Result<LogFormat, LogInitError> {
 
 /// Install the process-wide logging subscriber.
 ///
-/// Returns [`LogInitError::AlreadyInstalled`] if a global subscriber was already
-/// set (a second call is not fatal to correctness, but is reported honestly).
+/// Returns [`LogInitError::Install`] if a global subscriber was already set (a
+/// second call is not fatal to correctness, but is reported honestly).
 pub fn init(config: &LoggingConfig) -> Result<(), LogInitError> {
     let filter =
         EnvFilter::try_new(&config.filter).map_err(|e| LogInitError::Filter(e.to_string()))?;

@@ -797,6 +797,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "redunt-cli"
+version = "0.0.0"
+dependencies = [
+ "redunt-ops",
+ "redunt-server",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "redunt-cluster"
 version = "0.0.0"
 dependencies = [
@@ -826,6 +836,17 @@ dependencies = [
  "serde_json",
  "thiserror",
  "uuid",
+]
+
+[[package]]
+name = "redunt-ops"
+version = "0.0.0"
+dependencies = [
+ "crc32fast",
+ "redunt-partition",
+ "redunt-projection",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]
@@ -877,6 +898,7 @@ dependencies = [
  "crc32fast",
  "redunt-core",
  "redunt-index",
+ "redunt-ops",
  "redunt-query",
  "redunt-storage",
  "redunt-tx",

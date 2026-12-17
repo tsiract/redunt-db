@@ -27,7 +27,7 @@ use redunt_index::fnv1a_64;
 use redunt_query::{Executor, IndexDescriptor, Predicate, QueryLimits, QuerySpec, SortKey};
 use redunt_storage::keyspace::{catalog_key, prefix_upper_bound, KS_CATALOG};
 use redunt_storage::{RangeSpec, RedbStore, StorageEngine};
-use redunt_tx::{TransactionManager, TxError};
+use redunt_tx::{RecoveryReport, TransactionManager, TxError};
 
 use crate::protocol::{CmpOp, ErrorCode, Request, Response, WirePage, WireRecord, WireRow};
 
@@ -48,6 +48,8 @@ pub struct Shard {
     tables: BTreeMap<String, TableEntry>,
     /// Per-query resource ceilings applied to every query this shard serves.
     limits: QueryLimits,
+    /// The recovery work summed across every table replayed at open (WS10/M10).
+    recovery: RecoveryReport,
 }
 
 /// The stable numeric id of a table name (never zero).
@@ -81,6 +83,7 @@ impl Shard {
             engine,
             tables: BTreeMap::new(),
             limits,
+            recovery: RecoveryReport::default(),
         };
         shard.load_catalog()?;
         Ok(shard)
@@ -89,6 +92,12 @@ impl Shard {
     /// This shard's index within the runtime.
     pub fn index(&self) -> usize {
         self.index
+    }
+
+    /// The recovery work summed across every table replayed when this shard was
+    /// opened, for the WS10/M10 recovery metrics.
+    pub fn recovery(&self) -> RecoveryReport {
+        self.recovery
     }
 
     /// The names of the tables this shard currently hosts (sorted).
@@ -108,22 +117,23 @@ impl Shard {
                 let mut pos = 0;
                 let table_id =
                     read_uvarint(&value, &mut pos).map_err(|_| ShardError::CatalogValue)?;
-                let manager = self.open_manager(table_id)?;
+                let (manager, report) = self.open_manager(table_id)?;
+                accumulate_recovery(&mut self.recovery, &report);
                 self.tables.insert(name, TableEntry { table_id, manager });
             }
         }
         Ok(())
     }
 
-    /// Open the transaction manager for a table, replaying its WAL.
+    /// Open the transaction manager for a table, replaying its WAL and returning
+    /// what recovery did (for the WS10/M10 recovery metrics).
     fn open_manager(
         &self,
         table_id: u64,
-    ) -> Result<TransactionManager<Arc<RedbStore>>, ShardError> {
+    ) -> Result<(TransactionManager<Arc<RedbStore>>, RecoveryReport), ShardError> {
         let wal_path = self.dir.join(format!("table-{table_id}.wal"));
-        let (manager, _report) =
-            TransactionManager::open(self.engine.clone(), &wal_path, table_id)?;
-        Ok(manager)
+        let (manager, report) = TransactionManager::open(self.engine.clone(), &wal_path, table_id)?;
+        Ok((manager, report))
     }
 
     /// Handle one request destined for this shard. Never panics: every failure is
@@ -142,6 +152,14 @@ impl Shard {
             }
             Request::ListTables => {
                 return Response::Tables(self.table_names());
+            }
+            // Operational requests (readiness, metrics, placement, projection
+            // lag) span the runtime; they are answered before reaching a shard.
+            Request::Ready | Request::Metrics | Request::Placement | Request::ProjectionLag => {
+                return Response::Error {
+                    code: ErrorCode::BadRequest as u16,
+                    message: "operational requests are answered by the runtime, not a shard".into(),
+                };
             }
             Request::CreateTable { name } => self.create_table(&name),
             Request::Insert { table, records } => self.insert(&table, records),
@@ -176,7 +194,8 @@ impl Shard {
         write_uvarint(&mut value, table_id);
         batch.put(catalog_key(ENTITY_TABLE, name), value);
         self.engine.commit(batch)?;
-        let manager = self.open_manager(table_id)?;
+        let (manager, report) = self.open_manager(table_id)?;
+        accumulate_recovery(&mut self.recovery, &report);
         self.tables
             .insert(name.to_string(), TableEntry { table_id, manager });
         Ok(Response::TableCreated { table_id })
@@ -375,6 +394,18 @@ fn to_wire_record(record: redunt_core::Record) -> WireRecord {
         id: record.id,
         fields: record.fields,
     }
+}
+
+/// Sum `report` into a running `total`, so a shard's recovery metrics cover every
+/// table it replayed at open.
+pub(crate) fn accumulate_recovery(total: &mut RecoveryReport, report: &RecoveryReport) {
+    total.committed_txs += report.committed_txs;
+    total.discarded_txs += report.discarded_txs;
+    total.replayed_records += report.replayed_records;
+    total.truncated_bytes += report.truncated_bytes;
+    total.wal_format_version = total.wal_format_version.max(report.wal_format_version);
+    total.max_commit_ts = total.max_commit_ts.max(report.max_commit_ts);
+    total.max_tx_id = total.max_tx_id.max(report.max_tx_id);
 }
 
 #[cfg(test)]

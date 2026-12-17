@@ -14,15 +14,18 @@
 //!   shards); every per-table request is routed.
 
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::PathBuf;
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
+use redunt_tx::RecoveryReport;
+
 use crate::config::ServerConfig;
+use crate::observability::Observability;
 use crate::protocol::{read_request, write_response, ErrorCode, HealthInfo, Request, Response};
-use crate::shard::{shard_for, Shard};
+use crate::shard::{accumulate_recovery, shard_for, Shard};
 
 /// One unit of work sent to a shard thread, with the channel it must reply on.
 type Job = (Request, SyncSender<Response>);
@@ -33,8 +36,10 @@ struct Runtime {
     shards: Vec<SyncSender<Job>>,
     /// The number of shards (used to route a table to its owner).
     shard_count: usize,
-    /// Committed mutating requests observed since start (health counter).
-    commits: AtomicU64,
+    /// The data directory (used for the readiness writability check).
+    data_dir: PathBuf,
+    /// Process metrics + health (WS10/M10).
+    observability: Observability,
     /// Process start, for uptime reporting.
     start: Instant,
 }
@@ -42,9 +47,14 @@ struct Runtime {
 impl Runtime {
     /// Open every shard and spawn its worker thread.
     fn boot(config: &ServerConfig) -> Result<Self, Box<dyn std::error::Error>> {
+        let recovery_start = Instant::now();
         let mut shards = Vec::with_capacity(config.shards);
+        let mut recovery = RecoveryReport::default();
         for index in 0..config.shards {
             let mut shard = Shard::open(&config.data_dir, index, config.limits)?;
+            // Capture what WAL replay actually did before the shard is moved to
+            // its worker thread, so the process's recovery metrics are real.
+            accumulate_recovery(&mut recovery, &shard.recovery());
             let (tx, rx) = sync_channel::<Job>(config.queue_depth);
             thread::Builder::new()
                 .name(format!("redunt-shard-{index}"))
@@ -59,30 +69,50 @@ impl Runtime {
                 })?;
             shards.push(tx);
         }
+        let observability = Observability::new(config.shards, &recovery, recovery_start.elapsed());
         Ok(Runtime {
             shards,
             shard_count: config.shards,
-            commits: AtomicU64::new(0),
+            data_dir: config.data_dir.clone(),
+            observability,
             start: Instant::now(),
         })
     }
 
-    /// Answer one request. Runtime-wide requests are served here; every
-    /// per-table request is routed to its owner shard.
+    /// Answer one request. Runtime-wide and operational requests are served
+    /// here; every per-table request is routed to its owner shard.
     fn dispatch(&self, req: Request) -> Response {
-        match req {
-            Request::Ping => Response::Pong,
-            Request::Health => Response::Health(self.health()),
-            Request::ListTables => Response::Tables(self.list_tables()),
+        let started = Instant::now();
+        // Publish the current uptime so a Metrics scrape reflects this instant.
+        self.observability.set_uptime(self.start.elapsed());
+        let (resp, is_write, is_error) = match req {
+            Request::Ping => (Response::Pong, false, false),
+            Request::Health => (Response::Health(self.health()), false, false),
+            Request::ListTables => (Response::Tables(self.list_tables()), false, false),
+            Request::Ready => (Response::Ready(self.readiness()), false, false),
+            Request::Metrics => (Response::Metrics(self.observability.render()), false, false),
+            Request::Placement => (Response::Placement(self.placement()), false, false),
+            Request::ProjectionLag => {
+                // A single-node runtime maintains no projections, so this is an
+                // explicit empty list — never fabricated entries.
+                (Response::ProjectionLag(Vec::new()), false, false)
+            }
             req => {
                 let is_write = is_write(&req);
                 let resp = self.route(req);
-                if is_write && !matches!(resp, Response::Error { .. }) {
-                    self.commits.fetch_add(1, Ordering::Relaxed);
+                let is_error = matches!(resp, Response::Error { .. });
+                if is_write && !is_error {
+                    self.observability.record_commit();
+                    if let Response::Inserted(ids) = &resp {
+                        self.observability.record_inserted(ids.len() as u64);
+                    }
                 }
-                resp
+                (resp, is_write, is_error)
             }
-        }
+        };
+        self.observability
+            .record_request(is_write, is_error, started.elapsed());
+        resp
     }
 
     /// Route a per-table request to the shard that owns its table.
@@ -135,8 +165,48 @@ impl Runtime {
             status: "ok".into(),
             shards: self.shard_count,
             uptime_ms: self.start.elapsed().as_millis() as u64,
-            commits: self.commits.load(Ordering::Relaxed),
+            commits: self.observability.commits(),
         }
+    }
+
+    /// Evaluate readiness from real checks: the process is ready only when it
+    /// has shards and its data directory is writable. The check is performed
+    /// now, not asserted.
+    fn readiness(&self) -> bool {
+        let (writable, detail) = self.data_dir_status();
+        self.observability
+            .readiness(self.shard_count, writable, &detail)
+            .is_ready()
+    }
+
+    /// Probe the data directory by writing and removing a small file.
+    fn data_dir_status(&self) -> (bool, String) {
+        let probe = self.data_dir.join(".redunt-readiness-probe");
+        match std::fs::write(&probe, b"ok") {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&probe);
+                (true, format!("{} writable", self.data_dir.display()))
+            }
+            Err(err) => (
+                false,
+                format!("{} not writable: {err}", self.data_dir.display()),
+            ),
+        }
+    }
+
+    /// The single-node table → shard placement, rendered for an operator. Every
+    /// table name (across shards) is listed with the shard that owns it, so the
+    /// output reflects the runtime's real routing, not an assumption.
+    fn placement(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = format!("shards: {}\n", self.shard_count);
+        let mut names = self.list_tables();
+        names.sort();
+        for name in names {
+            let index = shard_for(&name, self.shard_count);
+            let _ = writeln!(out, "table {name} -> shard {index}");
+        }
+        out
     }
 }
 
@@ -149,7 +219,13 @@ fn route_table(req: &Request) -> Option<&str> {
         | Request::Update { table, .. }
         | Request::Delete { table, .. }
         | Request::Query { table, .. } => Some(table),
-        Request::Ping | Request::Health | Request::ListTables => None,
+        Request::Ping
+        | Request::Health
+        | Request::ListTables
+        | Request::Ready
+        | Request::Metrics
+        | Request::Placement
+        | Request::ProjectionLag => None,
     }
 }
 
@@ -327,6 +403,40 @@ mod tests {
         match rt.dispatch(Request::ListTables) {
             Response::Tables(names) => assert_eq!(names.len(), 8),
             other => panic!("expected tables, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn operational_endpoints_reflect_real_state() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let rt = runtime(tmp.path(), 2);
+
+        // Readiness is evaluated from a real data-dir probe → ready.
+        assert_eq!(rt.dispatch(Request::Ready), Response::Ready(true));
+
+        let _ = rt.dispatch(Request::CreateTable {
+            name: "users".into(),
+        });
+
+        match rt.dispatch(Request::Placement) {
+            Response::Placement(text) => {
+                assert!(text.contains("shards: 2"));
+                assert!(text.contains("table users -> shard"));
+            }
+            other => panic!("expected placement, got {other:?}"),
+        }
+
+        match rt.dispatch(Request::ProjectionLag) {
+            Response::ProjectionLag(lags) => assert!(lags.is_empty()),
+            other => panic!("expected projection lag, got {other:?}"),
+        }
+
+        match rt.dispatch(Request::Metrics) {
+            Response::Metrics(text) => {
+                assert!(text.contains("redunt_requests_total"));
+                assert!(text.contains("redunt_shards 2"));
+            }
+            other => panic!("expected metrics, got {other:?}"),
         }
     }
 

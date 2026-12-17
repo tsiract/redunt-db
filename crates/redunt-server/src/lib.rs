@@ -15,6 +15,7 @@
 //! them.
 
 pub mod config;
+pub mod observability;
 pub mod protocol;
 pub mod runtime;
 pub mod shard;

@@ -11,6 +11,8 @@ members = [
     "crates/redunt-partition",
     "crates/redunt-replica",
     "crates/redunt-cluster",
+    "crates/redunt-ops",
+    "crates/redunt-cli",
     "crates/redunt-bench",
 ]
 

@@ -9,10 +9,14 @@ query-backed `QUERY MIMIC` fields)**, **M6 (single-node database process + wire 
 shard-per-core runtime)**, **M7 (distributed partitioning: virtual partitions, rendezvous
 placement, epoch-stamped partition map, ownership fencing, migration simulator)**,
 **M8 (replication feasibility: per-partition log-shipping harness + encoded consistency/
-durability contract, no custom Raft)**, and **M9 (cluster management: control-plane membership
+durability contract, no custom Raft)**, **M9 (cluster management: control-plane membership
 with failure domains, a failure-domain-aware allocator, safe rebalancing via
-snapshot → catch-up → epoch bump → activate → retire, and a metadata catalog)** are implemented;
-M3 is measured. Operability (M10) is still not started.
+snapshot → catch-up → epoch bump → activate → retire, and a metadata catalog)**, and
+**M10 (operational tooling: a dependency-light metrics registry with Prometheus exposition +
+health/readiness + CRC-checked backup/restore + operator inspection in `redunt-ops`, the
+runtime metrics/health/readiness/placement/projection-lag surface in `redunt-server`, and a
+`redunt-cli` operator binary)** are implemented;
+M3 is measured. The single-node process is now operable.
 
 A 2026-12-17 **competitive-research re-validation** (delivered as
 `docs/plans/reports/phase0-competitive-reassessment.md` and
@@ -100,7 +104,7 @@ Cross-system synthesis:
 - [x] `docs/plans/benchmarks/results.md` (Exp1 storage + codec, Exp2 indexing, **Exp3 transactions/WAL** measured — §3–§6; Exp4–Exp7 pending)
 - [x] `docs/plans/benchmarks/conclusions.md` (findings F1–F7 + limitations recorded; remaining questions pending)
 
-## F. Prototype implementation (Deliverable C — code portion) — IN PROGRESS (M1 + M2 + Phase 0.2 + M3 + M4 + M5 + M6 + M7 + M8 + M9 done)
+## F. Prototype implementation (Deliverable C — code portion) — IN PROGRESS (M1 + M2 + Phase 0.2 + M3 + M4 + M5 + M6 + M7 + M8 + M9 + M10 done)
 
 - [x] Scaffold Rust workspace (`Cargo.toml`, `Cargo.lock`, `crates/`, `rust-toolchain.toml`)
 - [x] `Makefile` with `dev`, `kill`, `check`, `test`, `bench`, `clean` (active; no docs-stage no-ops)
@@ -113,6 +117,8 @@ Cross-system synthesis:
 - [x] `redunt-partition` (fixed virtual partitions, rendezvous placement, epoch-stamped map + fencing, migration simulator) — **M7**
 - [x] `redunt-replica` (per-partition log-shipping harness: quorum commit, leader failover, snapshot/incremental catch-up, failure-domain spread, encoded consistency/durability contract) — **M8**
 - [x] `redunt-cluster` (control plane: node membership + failure domains, failure-domain-aware allocator, safe rebalancing lifecycle, metadata catalog) — **M9**
+- [x] `redunt-ops` (dependency-light ops toolkit: Prometheus metrics registry, health/readiness model, CRC-checked backup/restore container, placement/lag inspection renderers) — **M10**
+- [x] `redunt-cli` (operator binary: wire commands + local backup/restore) — **M10**
 - [x] `benches/` (Criterion) — `record_codec`, `index_lookup`, `storage_compare` (vs in-memory, redb, Fjall, SQLite), `transactions` (M3)
 - [x] `make check` green end-to-end (fmt + clippy `-D warnings` + build + tests)
 
@@ -402,6 +408,55 @@ implements **no** replication/distributed transactions, and does **no** hotspot 
 A VP whose owner is unchanged but whose replica *set* grew is not an owner migration and is not
 in the plan (growing a replica set is WS8 log shipping, not a fencing event).
 
+### F.9 M10 — operational tooling (`redunt-ops`, `redunt-server` ops surface, `redunt-cli`)
+
+Delivered as a new, dependency-light `crates/redunt-ops` toolkit, an operational surface added to
+`crates/redunt-server`, and a new `crates/redunt-cli` operator binary (`phase-1-roadmap.md` WS10).
+It makes the **single-node** process operable; it is **not** a monitoring backend.
+
+- [x] **Metrics registry with Prometheus exposition** (`redunt-ops/src/metrics.rs`): a small
+  `Registry` of named counters/gauges/histograms over plain atomics (ADR-008: shard-per-core,
+  shared-nothing) that renders the **Prometheus text exposition format** (`text/plain; version=0.0.4`:
+  `# HELP`/`# TYPE`, cumulative `_bucket{le=…}` + `+Inf` + `_sum` + `_count`). Deliberately
+  dependency-free (no `metrics`/`metrics-exporter-prometheus`), so the dependency graph stays
+  empty and the exposition is asserted byte-for-byte.
+- [x] **Health/readiness model** (`redunt-ops/src/health.rs`): a `HealthReport` evaluated from
+  real [`Check`]s (never asserted) with a derived `Ok`/`Degraded` status and `is_ready`.
+- [x] **CRC-checked backup/restore** (`redunt-ops/src/backup.rs`): a streaming
+  (`MAGIC || version || entry*`) container over a data directory; `backup_dir` is deterministic
+  (sorted) and streams 64 KiB chunks with a per-file CRC32; `restore_dir` verifies magic/version/
+  every CRC and rejects unsafe paths (absolute, `..`, root, prefix) — a truncated or corrupted
+  archive is a **hard error**, never a silent partial restore.
+- [x] **Operator inspection renderers** (`redunt-ops/src/inspect.rs`): `render_placement`
+  (per-owner VP counts + contiguous ranges + replica set, summed to `vp_count`) and
+  `render_projection_lag`/`_lags` (lag + a derived `current` flag that is true only when
+  `pending == 0 && failed == 0`).
+- [x] **Runtime ops surface** (`redunt-server/src/observability.rs`, `runtime.rs`, `protocol.rs`,
+  `shard.rs`): the runtime now owns an `Observability` built at boot from **real** recovery state
+  (each shard's summed `RecoveryReport` + measured replay time) and records requests/writes/errors/
+  commits/inserts/latency on the dispatch path; new wire kinds `Ready`/`Metrics`/`Placement`/
+  `ProjectionLag` (with round-trip tests) are answered by the runtime; readiness probes the data
+  directory for writability; `Placement` renders the real table→shard routing; `ProjectionLag`
+  returns an explicit empty list (the single-node runtime maintains no projections).
+- [x] **Operator CLI** (`redunt-cli`): a `redunt` binary + library with `ping`/`health`/`ready`/
+  `metrics`/`placement`/`proj-lag`/`tables` (over the wire, Default server address from
+  `--addr`/`DEV_BIND`/`DEV_PORT`) and local `backup`/`restore` (via `redunt-ops`).
+- [x] Tests: **16 `redunt-ops` unit** (metrics 5, health 3, backup 5, inspect 3) + `redunt-server`
+  ops-surface unit tests + **3 `redunt-cli` integration tests** (`tests/cli.rs`: live-server
+  commands, backup/restore round-trip, parse routing).
+- [x] `make check` green.
+- [x] **WS10 acceptance:** (1) the §8 recovery quantities this process actually measures are
+  emitted and scrapeable (`redunt_recovery_*`); (2) health/readiness reflect real state (data-dir
+  probe → `Ready`); (3) an operator can inspect projection lag and partition placement; (4)
+  backup/restore is verified by a test.
+- [ ] **Deferred (WS10 honesty boundary):** `tracing` structured logs (config already supports the
+  knobs; only the wire/metrics/health surface is wired); the `metrics`/`metrics-exporter-prometheus`
+  ecosystem (a self-contained registry is used instead); §8 `wal_bytes_replayed`/`frames_replayed`/
+  `checkpoint_lsn` are **not** emitted (the current WAL replay API does not expose them — nothing is
+  invented); cluster-wide placement/lag history, retention, alerting, and dashboards; and the
+  benchmark report remains the existing `results.md`/`conclusions.md` with their documented
+  pending cells (no number is fabricated).
+
 Then the later milestones:
 
 - [x] `redunt-tx`: WAL + transactions (snapshot isolation) — **M3**
@@ -412,7 +467,7 @@ Then the later milestones:
 - [x] `redunt-partition` (virtual partitions, rendezvous placement, epoch-stamped map + fencing, migration simulator) — **M7**
 - [x] `redunt-replica` (per-partition log-shipping harness: quorum commit, failover, catch-up) + encoded consistency/durability contract — **M8** (established-Raft-library integration is the deferred Experiment 8 spike, per `replication.md` §10)
 - [x] `redunt-cluster` (control plane: membership + failure domains, domain-aware allocator, safe rebalancing lifecycle, metadata catalog) — **M9**
-- [ ] Operational tooling: config, `tracing`, `metrics`, health, CLI, recovery inspection — M10
+- [x] Operational tooling: `redunt-ops` (metrics/Prometheus, health, backup/restore, inspection), the `redunt-server` ops surface (metrics/health/readiness/placement/projection-lag), and `redunt-cli` — **M10** (see F.9)
 
 ## G. Repository hygiene
 

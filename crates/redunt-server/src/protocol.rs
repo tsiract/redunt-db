@@ -222,6 +222,14 @@ pub enum Request {
         /// Opaque continuation cursor from a previous page.
         cursor: Option<Vec<u8>>,
     },
+    /// Readiness probe, reflecting real process state (WS10/M10).
+    Ready,
+    /// Prometheus text exposition of the process's metrics (WS10/M10).
+    Metrics,
+    /// Operator view: the single-node table → shard placement (WS10/M10).
+    Placement,
+    /// Operator view: maintained projections and their lag (WS10/M10).
+    ProjectionLag,
 }
 
 /// A server response.
@@ -248,6 +256,14 @@ pub enum Response {
     Deleted,
     /// Reply to [`Request::Query`].
     Page(WirePage),
+    /// Reply to [`Request::Ready`]: whether the process is ready to serve.
+    Ready(bool),
+    /// Reply to [`Request::Metrics`]: the Prometheus text exposition.
+    Metrics(String),
+    /// Reply to [`Request::Placement`]: a rendered table → shard placement.
+    Placement(String),
+    /// Reply to [`Request::ProjectionLag`].
+    ProjectionLag(Vec<WireLag>),
     /// A typed error; the code distinguishes not-found, conflict, etc.
     Error {
         /// Stable error code (see [`ErrorCode`]).
@@ -315,6 +331,21 @@ pub struct WirePage {
     pub next_cursor: Option<Vec<u8>>,
     /// Index/version entries examined.
     pub scanned: usize,
+}
+
+/// One maintained projection's lag, as carried on the wire (WS10/M10).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WireLag {
+    /// Projection name.
+    pub name: String,
+    /// `CommitTs` of the last source commit incorporated into the projection.
+    pub last_applied_source_commit: u64,
+    /// Change events not yet applied.
+    pub pending_changes: u64,
+    /// Terminal update failures requiring operator attention.
+    pub failed_update_count: u64,
+    /// Wall-clock µs of the last successful maintenance pass (0 = never).
+    pub last_successful_sync_micros: i64,
 }
 
 // ---------------------------------------------------------------------------
@@ -523,6 +554,10 @@ const KIND_GET: u8 = 0x06;
 const KIND_UPDATE: u8 = 0x07;
 const KIND_DELETE: u8 = 0x08;
 const KIND_QUERY: u8 = 0x09;
+const KIND_READY: u8 = 0x0A;
+const KIND_METRICS: u8 = 0x0B;
+const KIND_PLACEMENT: u8 = 0x0C;
+const KIND_PROJECTION_LAG: u8 = 0x0D;
 const KIND_PONG: u8 = 0x81;
 const KIND_HEALTH_RES: u8 = 0x82;
 const KIND_TABLE_CREATED: u8 = 0x83;
@@ -532,6 +567,10 @@ const KIND_RECORD: u8 = 0x86;
 const KIND_UPDATED: u8 = 0x87;
 const KIND_DELETED: u8 = 0x88;
 const KIND_PAGE: u8 = 0x89;
+const KIND_READY_RES: u8 = 0x8A;
+const KIND_METRICS_RES: u8 = 0x8B;
+const KIND_PLACEMENT_RES: u8 = 0x8C;
+const KIND_PROJECTION_LAG_RES: u8 = 0x8D;
 const KIND_ERROR: u8 = 0xff;
 
 fn encode_body(kind: u8, args: Vec<u8>) -> Vec<u8> {
@@ -554,10 +593,20 @@ pub fn encode_request(req: &Request) -> Vec<u8> {
         Request::Update { .. } => KIND_UPDATE,
         Request::Delete { .. } => KIND_DELETE,
         Request::Query { .. } => KIND_QUERY,
+        Request::Ready => KIND_READY,
+        Request::Metrics => KIND_METRICS,
+        Request::Placement => KIND_PLACEMENT,
+        Request::ProjectionLag => KIND_PROJECTION_LAG,
     };
     let mut args = Vec::new();
     match req {
-        Request::Ping | Request::Health | Request::ListTables => {}
+        Request::Ping
+        | Request::Health
+        | Request::ListTables
+        | Request::Ready
+        | Request::Metrics
+        | Request::Placement
+        | Request::ProjectionLag => {}
         Request::CreateTable { name } => write_string(&mut args, name),
         Request::Insert { table, records } => {
             write_string(&mut args, table);
@@ -634,6 +683,10 @@ pub fn encode_response(resp: &Response) -> Vec<u8> {
         Response::Updated => KIND_UPDATED,
         Response::Deleted => KIND_DELETED,
         Response::Page(_) => KIND_PAGE,
+        Response::Ready(_) => KIND_READY_RES,
+        Response::Metrics(_) => KIND_METRICS_RES,
+        Response::Placement(_) => KIND_PLACEMENT_RES,
+        Response::ProjectionLag(_) => KIND_PROJECTION_LAG_RES,
         Response::Error { .. } => KIND_ERROR,
     };
     let mut args = Vec::new();
@@ -675,6 +728,18 @@ pub fn encode_response(resp: &Response) -> Vec<u8> {
             write_opt_bytes(&mut args, &page.next_cursor);
             write_uvarint(&mut args, page.scanned as u64);
         }
+        Response::Ready(ready) => args.push(u8::from(*ready)),
+        Response::Metrics(text) | Response::Placement(text) => write_string(&mut args, text),
+        Response::ProjectionLag(lags) => {
+            write_uvarint(&mut args, lags.len() as u64);
+            for lag in lags {
+                write_string(&mut args, &lag.name);
+                write_uvarint(&mut args, lag.last_applied_source_commit);
+                write_uvarint(&mut args, lag.pending_changes);
+                write_uvarint(&mut args, lag.failed_update_count);
+                write_uvarint(&mut args, zigzag_i64(lag.last_successful_sync_micros));
+            }
+        }
         Response::Error { code, message } => {
             write_uvarint(&mut args, u64::from(*code));
             write_string(&mut args, message);
@@ -700,6 +765,10 @@ fn decode_request(body: &[u8]) -> Result<Request> {
         KIND_PING => Request::Ping,
         KIND_HEALTH => Request::Health,
         KIND_LIST_TABLES => Request::ListTables,
+        KIND_READY => Request::Ready,
+        KIND_METRICS => Request::Metrics,
+        KIND_PLACEMENT => Request::Placement,
+        KIND_PROJECTION_LAG => Request::ProjectionLag,
         KIND_CREATE_TABLE => Request::CreateTable {
             name: read_string(body, &mut pos)?,
         },
@@ -837,6 +906,25 @@ fn decode_response(body: &[u8]) -> Result<Response> {
                 next_cursor,
                 scanned,
             })
+        }
+        KIND_READY_RES => Response::Ready(take_u8(body, &mut pos)? != 0),
+        KIND_METRICS_RES => Response::Metrics(read_string(body, &mut pos)?),
+        KIND_PLACEMENT_RES => Response::Placement(read_string(body, &mut pos)?),
+        KIND_PROJECTION_LAG_RES => {
+            let n = checked_len(body, &mut pos, "lag count")?;
+            let mut lags = Vec::with_capacity(n.min(1024));
+            for _ in 0..n {
+                lags.push(WireLag {
+                    name: read_string(body, &mut pos)?,
+                    last_applied_source_commit: read_uvarint(body, &mut pos).map_err(uvarint)?,
+                    pending_changes: read_uvarint(body, &mut pos).map_err(uvarint)?,
+                    failed_update_count: read_uvarint(body, &mut pos).map_err(uvarint)?,
+                    last_successful_sync_micros: unzigzag_i64(
+                        read_uvarint(body, &mut pos).map_err(uvarint)?,
+                    ),
+                });
+            }
+            Response::ProjectionLag(lags)
         }
         KIND_ERROR => Response::Error {
             code: read_uvarint(body, &mut pos).map_err(uvarint)? as u16,
@@ -977,6 +1065,10 @@ mod tests {
         roundtrip_request(Request::Ping);
         roundtrip_request(Request::Health);
         roundtrip_request(Request::ListTables);
+        roundtrip_request(Request::Ready);
+        roundtrip_request(Request::Metrics);
+        roundtrip_request(Request::Placement);
+        roundtrip_request(Request::ProjectionLag);
         roundtrip_request(Request::CreateTable {
             name: "users".into(),
         });
@@ -1057,6 +1149,20 @@ mod tests {
             code: ErrorCode::NotFound as u16,
             message: "gone".into(),
         });
+        roundtrip_response(Response::Ready(true));
+        roundtrip_response(Response::Ready(false));
+        roundtrip_response(Response::Metrics("# TYPE x counter\nx 1\n".into()));
+        roundtrip_response(Response::Placement(
+            "shards: 2\ntable t -> shard 1\n".into(),
+        ));
+        roundtrip_response(Response::ProjectionLag(vec![]));
+        roundtrip_response(Response::ProjectionLag(vec![WireLag {
+            name: "p".into(),
+            last_applied_source_commit: 9,
+            pending_changes: 2,
+            failed_update_count: 1,
+            last_successful_sync_micros: -5,
+        }]));
     }
 
     #[test]

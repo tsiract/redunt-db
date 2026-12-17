@@ -12,6 +12,7 @@ redunt-storage = { path = "../redunt-storage" }
 redunt-index = { path = "../redunt-index" }
 redunt-tx = { path = "../redunt-tx" }
 redunt-query = { path = "../redunt-query" }
+redunt-ops = { path = "../redunt-ops" }
 crc32fast.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true

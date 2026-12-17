@@ -18,6 +18,7 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
+use redunt_partition::{NodeId, DEFAULT_REPLICATION_FACTOR};
 use redunt_query::QueryLimits;
 use serde::Deserialize;
 
@@ -56,6 +57,54 @@ pub struct ServerConfig {
     /// (`REDUNT_CONNECTION_BACKLOG`, default 256). A full backlog blocks the
     /// accept loop — the pool's second bound (P1.4e).
     pub connection_backlog: usize,
+    /// Multi-node cluster configuration (WS7/P1.5b): this node's identity, its
+    /// peers, and the node-transport listen address. The default is a
+    /// single-node cluster (no peers, no node listener), so `make dev` and every
+    /// existing caller are unchanged.
+    pub cluster: ClusterConfig,
+}
+
+/// Multi-node cluster configuration (WS7/P1.5b).
+///
+/// Routing is **VP-based**: a request's table maps to a fixed virtual partition
+/// (`hash % vp_count`, never `% node_count`) whose owner is chosen by rendezvous
+/// placement over the member set. Every node must agree on the member set, so the
+/// effective set is `{self} ∪ peers`; the placement seed is a fixed cluster-wide
+/// constant, so the same membership yields the same map on every node.
+#[derive(Clone, Debug)]
+pub struct ClusterConfig {
+    /// This node's identity (`REDUNT_NODE_ID`, default 0). A node id is a stable
+    /// control-plane identifier, not a network address (ADR-007).
+    pub node_id: NodeId,
+    /// Address the node-to-node listener binds (`REDUNT_NODE_BIND`). `None`
+    /// (default) disables the node transport — a single-node process that never
+    /// receives a forwarded request.
+    pub node_bind: Option<SocketAddr>,
+    /// Peer nodes this node forwards to, as `(peer id, node-transport address)`.
+    /// The effective cluster membership is `{node_id} ∪ peers` (`REDUNT_PEERS`
+    /// as `id@host:port,id@host:port`).
+    pub peers: Vec<(NodeId, SocketAddr)>,
+    /// Intended replication factor (`REDUNT_REPLICATION_FACTOR`, default 3). It is
+    /// placement intent only, capped at the member count (ADR-007); this sub-phase
+    /// performs **no** replication, so it affects only the recorded replica sets.
+    pub replication_factor: usize,
+}
+
+impl ClusterConfig {
+    /// The single-node configuration: identity 0, no peers, no node listener.
+    pub fn single_node() -> Self {
+        ClusterConfig {
+            node_id: NodeId::new(0),
+            node_bind: None,
+            peers: Vec::new(),
+            replication_factor: DEFAULT_REPLICATION_FACTOR,
+        }
+    }
+
+    /// The number of configured peers (membership size is this plus one).
+    pub fn peer_count(&self) -> usize {
+        self.peers.len()
+    }
 }
 
 /// The default wire port.
@@ -90,6 +139,24 @@ struct FileConfig {
     max_connections: Option<usize>,
     /// Bounded connection backlog (must be >= 1).
     connection_backlog: Option<usize>,
+    /// This node's identity.
+    node_id: Option<u64>,
+    /// Node-to-node listen address.
+    node_bind: Option<SocketAddr>,
+    /// Peer nodes (`id` + node-transport address).
+    peers: Option<Vec<PeerEntry>>,
+    /// Intended replication factor (must be >= 1).
+    replication_factor: Option<usize>,
+}
+
+/// One peer entry in the config file's `peers` array.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PeerEntry {
+    /// The peer's stable node id.
+    id: u64,
+    /// The peer's node-transport address.
+    addr: SocketAddr,
 }
 
 impl ServerConfig {
@@ -106,6 +173,7 @@ impl ServerConfig {
             tls: TlsConfig::disabled(),
             max_connections: DEFAULT_MAX_CONNECTIONS,
             connection_backlog: DEFAULT_CONNECTION_BACKLOG,
+            cluster: ClusterConfig::single_node(),
         }
     }
 
@@ -184,6 +252,21 @@ impl ServerConfig {
         if let Some(v) = file.connection_backlog {
             self.connection_backlog = v;
         }
+        if let Some(v) = file.node_id {
+            self.cluster.node_id = NodeId::new(v);
+        }
+        if let Some(v) = file.node_bind {
+            self.cluster.node_bind = Some(v);
+        }
+        if let Some(v) = file.peers {
+            self.cluster.peers = v
+                .into_iter()
+                .map(|peer| (NodeId::new(peer.id), peer.addr))
+                .collect();
+        }
+        if let Some(v) = file.replication_factor {
+            self.cluster.replication_factor = v;
+        }
     }
 
     /// Apply the environment layer, overriding everything set so far.
@@ -215,6 +298,20 @@ impl ServerConfig {
                 .parse()
                 .map_err(|_| ConfigError::ConnectionBacklog(raw))?;
         }
+        if let Ok(raw) = std::env::var("REDUNT_NODE_ID") {
+            self.cluster.node_id = NodeId::new(raw.parse().map_err(|_| ConfigError::NodeId(raw))?);
+        }
+        if let Ok(raw) = std::env::var("REDUNT_NODE_BIND") {
+            self.cluster.node_bind = Some(raw.parse().map_err(|_| ConfigError::NodeBind(raw))?);
+        }
+        if let Ok(raw) = std::env::var("REDUNT_PEERS") {
+            self.cluster.peers = parse_peers(&raw)?;
+        }
+        if let Ok(raw) = std::env::var("REDUNT_REPLICATION_FACTOR") {
+            self.cluster.replication_factor = raw
+                .parse()
+                .map_err(|_| ConfigError::ReplicationFactor(raw))?;
+        }
         Ok(())
     }
 
@@ -232,8 +329,33 @@ impl ServerConfig {
         if self.connection_backlog == 0 {
             return Err(ConfigError::ZeroConnectionBacklog);
         }
+        if self.cluster.replication_factor == 0 {
+            return Err(ConfigError::ZeroReplicationFactor);
+        }
+        let mut seen = std::collections::HashSet::new();
+        for (id, _) in &self.cluster.peers {
+            if *id == self.cluster.node_id {
+                return Err(ConfigError::PeerIsSelf(id.get()));
+            }
+            if !seen.insert(*id) {
+                return Err(ConfigError::DuplicatePeer(id.get()));
+            }
+        }
         Ok(())
     }
+}
+
+/// Parse `REDUNT_PEERS`: `id@host:port` entries separated by commas.
+fn parse_peers(raw: &str) -> Result<Vec<(NodeId, SocketAddr)>, ConfigError> {
+    let mut peers = Vec::new();
+    for entry in raw.split(',').filter(|s| !s.trim().is_empty()) {
+        let bad = || ConfigError::Peer(entry.to_string());
+        let (id, addr) = entry.split_once('@').ok_or_else(bad)?;
+        let id: u64 = id.trim().parse().map_err(|_| bad())?;
+        let addr: SocketAddr = addr.trim().parse().map_err(|_| bad())?;
+        peers.push((NodeId::new(id), addr));
+    }
+    Ok(peers)
 }
 
 /// A configuration error.
@@ -275,6 +397,27 @@ pub enum ConfigError {
     /// A backlog of zero would reject every accepted connection.
     #[error("connection backlog must be >= 1")]
     ZeroConnectionBacklog,
+    /// `REDUNT_NODE_ID` was not a valid node id.
+    #[error("invalid REDUNT_NODE_ID: {0}")]
+    NodeId(String),
+    /// `REDUNT_NODE_BIND` was not a valid socket address.
+    #[error("invalid REDUNT_NODE_BIND: {0}")]
+    NodeBind(String),
+    /// `REDUNT_PEERS` had an entry that was not `id@host:port`.
+    #[error("invalid REDUNT_PEERS entry: {0}")]
+    Peer(String),
+    /// `REDUNT_REPLICATION_FACTOR` was not a positive integer.
+    #[error("invalid REDUNT_REPLICATION_FACTOR: {0}")]
+    ReplicationFactor(String),
+    /// A replication factor of zero is meaningless.
+    #[error("replication factor must be >= 1")]
+    ZeroReplicationFactor,
+    /// The node listed itself among its peers.
+    #[error("node {0} lists itself as a peer")]
+    PeerIsSelf(u64),
+    /// The same peer id was listed more than once.
+    #[error("duplicate peer node id: {0}")]
+    DuplicatePeer(u64),
     /// `REDUNT_CONFIG` named a file that could not be read.
     #[error("cannot read config file {path}: {source}")]
     ConfigFile {
@@ -408,6 +551,86 @@ mod tests {
         assert!(matches!(
             cfg.validate(),
             Err(ConfigError::ZeroMaxConnections)
+        ));
+    }
+
+    #[test]
+    fn defaults_are_a_single_node_cluster() {
+        let cfg = ServerConfig::defaults();
+        assert_eq!(cfg.cluster.node_id, NodeId::new(0));
+        assert!(cfg.cluster.node_bind.is_none());
+        assert!(cfg.cluster.peers.is_empty());
+        assert_eq!(cfg.cluster.replication_factor, DEFAULT_REPLICATION_FACTOR);
+    }
+
+    #[test]
+    fn a_file_can_declare_cluster_membership() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("redunt.json");
+        std::fs::write(
+            &path,
+            r#"{
+                "node_id": 1,
+                "node_bind": "127.0.0.1:9101",
+                "peers": [
+                    { "id": 2, "addr": "127.0.0.1:9102" },
+                    { "id": 3, "addr": "127.0.0.1:9103" }
+                ],
+                "replication_factor": 2
+            }"#,
+        )
+        .unwrap();
+        let mut cfg = ServerConfig::defaults();
+        cfg.apply_file(&path).unwrap();
+        cfg.validate().unwrap();
+        assert_eq!(cfg.cluster.node_id, NodeId::new(1));
+        assert_eq!(
+            cfg.cluster.node_bind,
+            Some("127.0.0.1:9101".parse().unwrap())
+        );
+        assert_eq!(cfg.cluster.peers.len(), 2);
+        assert_eq!(cfg.cluster.peers[0], (NodeId::new(2), "127.0.0.1:9102".parse().unwrap()));
+        assert_eq!(cfg.cluster.replication_factor, 2);
+    }
+
+    #[test]
+    fn peers_env_is_parsed() {
+        let peers = parse_peers("2@127.0.0.1:9102, 3@127.0.0.1:9103").unwrap();
+        assert_eq!(peers.len(), 2);
+        assert_eq!(peers[1], (NodeId::new(3), "127.0.0.1:9103".parse().unwrap()));
+        // Empty / whitespace-only is no peers, not an error.
+        assert!(parse_peers("").unwrap().is_empty());
+        assert!(parse_peers("  ").unwrap().is_empty());
+        // A malformed entry is rejected rather than silently ignored.
+        assert!(matches!(parse_peers("nonsense"), Err(ConfigError::Peer(_))));
+        assert!(matches!(parse_peers("2@not-an-addr"), Err(ConfigError::Peer(_))));
+    }
+
+    #[test]
+    fn cluster_validation_rejects_self_and_duplicate_peers() {
+        let bind: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let mut cfg = ServerConfig::new(bind, "d".into(), 1, 8).unwrap();
+        cfg.cluster.node_id = NodeId::new(1);
+        cfg.cluster.peers = vec![(NodeId::new(1), "127.0.0.1:9101".parse().unwrap())];
+        assert!(matches!(
+            cfg.validate(),
+            Err(ConfigError::PeerIsSelf(1))
+        ));
+
+        cfg.cluster.peers = vec![
+            (NodeId::new(2), "127.0.0.1:9102".parse().unwrap()),
+            (NodeId::new(2), "127.0.0.1:9103".parse().unwrap()),
+        ];
+        assert!(matches!(
+            cfg.validate(),
+            Err(ConfigError::DuplicatePeer(2))
+        ));
+
+        cfg.cluster.peers.clear();
+        cfg.cluster.replication_factor = 0;
+        assert!(matches!(
+            cfg.validate(),
+            Err(ConfigError::ZeroReplicationFactor)
         ));
     }
 }

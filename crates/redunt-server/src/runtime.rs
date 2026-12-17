@@ -1,4 +1,5 @@
-//! The single-node shard-per-core runtime (WS6/M6).
+//! The single-node shard-per-core runtime (WS6/M6), extended with VP-based
+//! cross-node routing (WS7/P1.5b).
 //!
 //! Composed exactly as ADR-008 prescribes — **shard-per-core, shared-nothing**:
 //!
@@ -12,57 +13,57 @@
 //!   bounded channel, not an unbounded queue.
 //! - Ping/Health/table-listing are answered by the runtime itself (they span all
 //!   shards); every per-table request is routed.
+//!
+//! ## Cross-node routing (P1.5b)
+//!
+//! A per-table request's table is a **partition key**: [`crate::cluster::Cluster`]
+//! maps it to a virtual partition and then to its owner node. When the owner is
+//! this node the request is served on the local shard fast path; when it is a peer
+//! the request is forwarded over the node transport ([`crate::node`]) and the
+//! peer's reply is returned unchanged. A single-node process (the default) has no
+//! peers, so every request stays local and the behaviour is unchanged.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{sync_channel, SyncSender};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Instant;
 
+use redunt_partition::NodeId;
 use redunt_tx::RecoveryReport;
 use tracing::{debug, info, warn};
 
 use crate::auth::AuthConfig;
+use crate::cluster::Cluster;
 use crate::config::ServerConfig;
+use crate::node::{NodeHandler, NodeListener, NodeReply, NodeRequest};
 use crate::observability::Observability;
 use crate::pool::ConnectionPool;
 use crate::protocol::{
-    read_request, write_response, ErrorCode, HealthInfo, Request, Response, WireLag, WireProjection,
+    encode_response, read_request, write_response, ErrorCode, HealthInfo, Request, Response,
+    WireLag, WireProjection,
 };
 use crate::shard::{accumulate_recovery, shard_for, Shard};
 
 /// One unit of work sent to a shard thread, with the channel it must reply on.
 type Job = (Request, SyncSender<Response>);
 
-/// The single-node runtime: a fixed set of shard threads plus process-wide state.
-struct Runtime {
+/// The shard workers: the shared-nothing execution core (ADR-008). Held behind an
+/// `Arc` so both the client request path and the node-transport handler can submit
+/// work to the same shards.
+struct Shards {
     /// One bounded inbox per shard; a full inbox blocks the producer (ADR-008).
-    shards: Vec<SyncSender<Job>>,
+    senders: Vec<SyncSender<Job>>,
     /// The number of shards (used to route a table to its owner).
-    shard_count: usize,
-    /// The data directory (used for the readiness writability check).
-    data_dir: PathBuf,
-    /// Process metrics + health (WS10/M10).
-    observability: Observability,
-    /// Wire-authentication policy (P1.4c); enforced per connection.
-    auth: AuthConfig,
-    /// Process start, for uptime reporting.
-    start: Instant,
+    count: usize,
 }
 
-impl Runtime {
+impl Shards {
     /// Open every shard and spawn its worker thread.
-    fn boot(config: &ServerConfig) -> Result<Self, Box<dyn std::error::Error>> {
-        let recovery_start = Instant::now();
-        info!(
-            shards = config.shards,
-            queue_depth = config.queue_depth,
-            data_dir = %config.data_dir.display(),
-            "opening shards"
-        );
-        let mut shards = Vec::with_capacity(config.shards);
+    fn open(config: &ServerConfig) -> Result<(Self, RecoveryReport), Box<dyn std::error::Error>> {
+        let mut senders = Vec::with_capacity(config.shards);
         let mut recovery = RecoveryReport::default();
         for index in 0..config.shards {
             let mut shard = Shard::open(&config.data_dir, index, config.limits)?;
@@ -93,8 +94,87 @@ impl Runtime {
                         let _ = reply.send(resp);
                     }
                 })?;
-            shards.push(tx);
+            senders.push(tx);
         }
+        Ok((
+            Shards {
+                senders,
+                count: config.shards,
+            },
+            recovery,
+        ))
+    }
+
+    /// The number of shards.
+    fn count(&self) -> usize {
+        self.count
+    }
+
+    /// Send `req` to shard `index` and block for its reply.
+    fn send(&self, index: usize, req: Request) -> Response {
+        let (tx, rx) = sync_channel::<Response>(1);
+        if self.senders[index].send((req, tx)).is_err() {
+            return Response::Error {
+                code: ErrorCode::Internal as u16,
+                message: "shard thread has stopped".into(),
+            };
+        }
+        rx.recv().unwrap_or(Response::Error {
+            code: ErrorCode::Internal as u16,
+            message: "shard dropped the reply".into(),
+        })
+    }
+
+    /// Route a per-table request to the shard that owns its table and execute it.
+    ///
+    /// This is the **local** execution path: used for a request whose partition
+    /// owner is this node, and by the node-transport handler to execute a
+    /// forwarded request (so a forward never re-routes and can never loop).
+    fn execute(&self, req: Request) -> Response {
+        match route_table(&req) {
+            Some(name) => self.send(shard_for(name, self.count), req),
+            None => Response::Error {
+                code: ErrorCode::BadRequest as u16,
+                message: "request has no target table".into(),
+            },
+        }
+    }
+}
+
+/// The runtime: a fixed set of shards, this node's cluster view, and the
+/// process-wide operational state.
+struct Runtime {
+    /// The shard workers (shared with the node-transport handler).
+    shards: Arc<Shards>,
+    /// This node's routing view: VP-based owner lookup + peer forwarding.
+    cluster: Cluster,
+    /// The bound node-transport address, set once the listener is up (empty for a
+    /// single-node process). Interior-mutable so it can be set after the runtime
+    /// is shared with the listener thread.
+    node_addr: OnceLock<SocketAddr>,
+    /// The data directory (used for the readiness writability check).
+    data_dir: PathBuf,
+    /// Process metrics + health (WS10/M10).
+    observability: Observability,
+    /// Wire-authentication policy (P1.4c); enforced per connection.
+    auth: AuthConfig,
+    /// Process start, for uptime reporting.
+    start: Instant,
+}
+
+impl Runtime {
+    /// Open every shard, initialise cluster routing, and (when configured) start
+    /// the node transport. Returns a shared runtime so the node-transport handler
+    /// can reference the same shards.
+    fn boot(config: &ServerConfig) -> Result<Arc<Self>, Box<dyn std::error::Error>> {
+        let recovery_start = Instant::now();
+        info!(
+            shards = config.shards,
+            queue_depth = config.queue_depth,
+            data_dir = %config.data_dir.display(),
+            "opening shards"
+        );
+        let (shards, recovery) = Shards::open(config)?;
         let observability = Observability::new(config.shards, &recovery, recovery_start.elapsed());
         info!(
             shards = config.shards,
@@ -107,14 +187,56 @@ impl Runtime {
             checkpoint_lsn = recovery.checkpoint_lsn,
             "recovery complete; runtime ready"
         );
-        Ok(Runtime {
-            shards,
-            shard_count: config.shards,
+
+        let cluster = Cluster::new(&config.cluster)?;
+        info!(
+            node_id = config.cluster.node_id.get(),
+            peers = cluster.peer_count(),
+            "cluster routing initialised"
+        );
+
+        let runtime = Arc::new(Runtime {
+            shards: Arc::new(shards),
+            cluster,
+            node_addr: OnceLock::new(),
             data_dir: config.data_dir.clone(),
             observability,
             auth: config.auth.clone(),
             start: Instant::now(),
-        })
+        });
+
+        // Start the node transport only when configured. A single-node process
+        // (the default) never listens and never forwards.
+        if let Some(addr) = config.cluster.node_bind {
+            let handler = node_handler(config.cluster.node_id, Arc::clone(&runtime.shards));
+            let listener = NodeListener::bind(config.cluster.node_id, addr, handler)?;
+            let bound = listener.local_addr()?;
+            let _ = runtime.node_addr.set(bound);
+            thread::Builder::new()
+                .name(format!("redunt-node-{}", config.cluster.node_id.get()))
+                .spawn(move || {
+                    if let Err(err) = listener.serve() {
+                        warn!(error = %err, "node listener stopped");
+                    }
+                })?;
+            info!(
+                node_id = config.cluster.node_id.get(),
+                addr = %bound,
+                "node transport listening"
+            );
+        }
+
+        Ok(runtime)
+    }
+
+    /// The bound node-transport address, or `None` for a single-node process.
+    fn node_addr(&self) -> Option<SocketAddr> {
+        self.node_addr.get().copied()
+    }
+
+    /// This node's identity.
+    fn node_id(&self) -> NodeId {
+        self.cluster.node_id()
     }
 
     /// Answer one request. Runtime-wide and operational requests are served

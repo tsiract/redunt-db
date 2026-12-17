@@ -17,6 +17,7 @@
 //! provide them.
 
 pub mod auth;
+pub mod cluster;
 pub mod config;
 pub mod logging;
 pub mod node;

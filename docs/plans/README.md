@@ -153,13 +153,11 @@ Full per-system coverage (each system analyzed piece by piece) is tabulated in
 
 ## 9. Status and next actions
 
-- **Phase 0, documentation stage.** All of A, B, D (methodology), E, F are done; C exists
-  as designs only. Rust coding is **not** authorized yet.
-- **Next:** review/approve the architecture and ADRs → scaffold the workspace → run the
-  eight experiments → populate `benchmarks/results.md` with real measurements.
+- **Phase 0 — complete.** All ten Phase 0 milestones (M1–M10) are implemented and recorded in
+  `TASKS.md` §A–§G and `.checkpoint.md`.
+- **Phase 1 — official development roadmap** (`PLAN.md` §20). The integration/validation axis
+  P1.1–P1.6 connects, proves, measures, hardens, and finally distributes the single-node
+  subsystems. Tracked in `TASKS.md` §H and `.checkpoint.md`.
 
 See [`TASKS.md`](../../TASKS.md) for the outstanding-work inventory and
 [`.checkpoint.md`](../../.checkpoint.md) for the current interruption/recovery state.
-
-For a point-in-time completeness and gap analysis against `PLAN.md` §17/§18, see
-[`phase-0-status.md`](./phase-0-status.md).

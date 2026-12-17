@@ -23,9 +23,12 @@ tracing-subscriber.workspace = true
 hmac.workspace = true
 sha2.workspace = true
 getrandom.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+rcgen.workspace = true
 
 # Test-only integrated crash driver (`tests/faults.rs`). Excluded from the
 # documented API and from rustdoc output.

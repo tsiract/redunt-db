@@ -3,8 +3,10 @@
 //! over the wire. Also exercises the local backup/restore commands.
 
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::thread;
 
+use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair, SanType};
 use redunt_cli::{execute, execute_with, parse, Command, Context};
 use redunt_core::schema::ColumnId;
 use redunt_core::Value;
@@ -13,6 +15,7 @@ use redunt_server::auth::AuthConfig;
 use redunt_server::config::ServerConfig;
 use redunt_server::protocol::{read_response, write_request, Request};
 use redunt_server::runtime::Server;
+use redunt_server::tls::TlsConfig;
 
 /// Boot a server on an ephemeral port and return its address. The accept loop is
 /// detached; the socket stays open for the duration of the process.
@@ -198,4 +201,82 @@ fn cli_authenticates_against_a_hardened_server() {
         execute_with(Command::Ping { addr }, &bad),
         Err(redunt_cli::CliError::Server(_))
     ));
+}
+
+/// A generated test PKI: a CA and one server certificate for `127.0.0.1` signed
+/// by it, all written to PEM files under a temp directory it owns.
+struct Pki {
+    ca: PathBuf,
+    cert: PathBuf,
+    key: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+fn pki() -> Pki {
+    let dir = tempfile::TempDir::new().unwrap();
+
+    let ca_key = KeyPair::generate().unwrap();
+    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params
+        .distinguished_name
+        .push(DnType::CommonName, "ReduntDB Test CA");
+    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+
+    let server_key = KeyPair::generate().unwrap();
+    let mut server_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    server_params
+        .distinguished_name
+        .push(DnType::CommonName, "redunt-server");
+    server_params.subject_alt_names = vec![SanType::IpAddress("127.0.0.1".parse().unwrap())];
+    let server_cert = server_params
+        .signed_by(&server_key, &ca_cert, &ca_key)
+        .unwrap();
+
+    let ca = dir.path().join("ca.pem");
+    let cert = dir.path().join("server.pem");
+    let key = dir.path().join("server.key");
+    std::fs::write(&ca, ca_cert.pem()).unwrap();
+    std::fs::write(&cert, server_cert.pem()).unwrap();
+    std::fs::write(&key, server_key.serialize_pem()).unwrap();
+
+    Pki {
+        ca,
+        cert,
+        key,
+        _dir: dir,
+    }
+}
+
+/// Boot a TLS server on an ephemeral port.
+fn boot_tls(dir: &Path, tls: TlsConfig) -> SocketAddr {
+    let mut cfg =
+        ServerConfig::new("127.0.0.1:0".parse().unwrap(), dir.to_path_buf(), 2, 8).unwrap();
+    cfg.tls = tls;
+    let server = Server::bind(&cfg).unwrap();
+    let addr = server.local_addr().unwrap();
+    thread::spawn(move || {
+        let _ = server.run();
+    });
+    addr
+}
+
+#[test]
+fn cli_speaks_tls_when_given_a_ca() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let keys = pki();
+    let addr = boot_tls(
+        tmp.path(),
+        TlsConfig::enabled(keys.cert.clone(), keys.key.clone()),
+    );
+
+    // Without a CA the CLI speaks plaintext, which the TLS listener refuses.
+    assert!(execute(Command::Ping { addr }).is_err());
+
+    // With the CA the CLI verifies the server and the command succeeds.
+    let ctx = Context::anonymous().with_tls_ca(keys.ca.clone());
+    assert_eq!(
+        execute_with(Command::Ping { addr }, &ctx).unwrap().trim(),
+        "pong"
+    );
 }

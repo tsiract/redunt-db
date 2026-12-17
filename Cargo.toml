@@ -40,6 +40,15 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 hmac = "0.12"
 sha2 = "0.10"
 getrandom = "0.4"
+# Wire transport encryption (P1.4d). rustls is the pure-Rust TLS stack; the
+# `ring` provider is selected explicitly (`default-features = false`) so the build
+# does not pull the heavy aws-lc-rs C/asm toolchain. `rustls-pemfile` reads the
+# PEM certificate chain and private key the operator supplies.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
+# Test-only X.509 generation: self-signed certificates for the TLS integration
+# tests. Kept out of every shipping binary (dev-dependencies only).
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 redb = "2.4"

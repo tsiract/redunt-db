@@ -19,7 +19,10 @@ redunt-server = { path = "../redunt-server" }
 redunt-ops = { path = "../redunt-ops" }
 redunt-core = { path = "../redunt-core" }
 redunt-index = { path = "../redunt-index" }
+rustls = { workspace = true }
+rustls-pemfile = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+rcgen = { workspace = true }

@@ -23,3 +23,4 @@ pub mod observability;
 pub mod protocol;
 pub mod runtime;
 pub mod shard;
+pub mod tls;

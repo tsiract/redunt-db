@@ -16,6 +16,7 @@
 //! The server address resolves from `--addr host:port`, else from the same
 //! `DEV_BIND` / `DEV_PORT` environment the server reads, else the default.
 
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 
@@ -25,6 +26,7 @@ use redunt_ops::{backup_dir, restore_dir, OpsError};
 use redunt_server::auth;
 use redunt_server::config::{ConfigError, ServerConfig};
 use redunt_server::protocol::{read_response, write_request, ProtocolError, Request, Response};
+use redunt_server::tls::{client_connect, ReadWrite, TlsError};
 
 /// The CLI's help text (also printed for `--help` / no arguments).
 pub const USAGE: &str = "\
@@ -56,10 +58,14 @@ OPTIONS:
     --addr <host:port>        Server address (default: DEV_BIND/DEV_PORT env)
     --user <name>             Username to authenticate with (or REDUNT_USER)
     --password <secret>       Password to authenticate with (or REDUNT_PASSWORD)
+    --tls-ca <ca.pem>         CA certificate to verify the server with; enables
+                              TLS (or REDUNT_TLS_CA)
     --columns is a comma-separated list of numeric column ids (e.g. 2,3)
 
 When --user/--password are given (or REDUNT_USER/REDUNT_PASSWORD are set), the
-CLI proves them in the wire handshake before sending any request.";
+CLI proves them in the wire handshake before sending any request. When --tls-ca
+is given, the connection is encrypted with TLS and the server's certificate is
+verified against that CA.";
 
 /// A parsed CLI command.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,6 +133,9 @@ pub enum CliError {
     /// A configuration failure resolving the default address.
     #[error("config: {0}")]
     Config(#[from] ConfigError),
+    /// A TLS failure while connecting.
+    #[error("tls: {0}")]
+    Tls(#[from] TlsError),
 }
 
 /// Convenience result for CLI parse/execute.
@@ -142,19 +151,25 @@ pub struct Credentials {
     pub password: String,
 }
 
-/// How a server command connects: the optional credentials to authenticate with.
+/// How a server command connects: the optional credentials to authenticate with
+/// and the optional CA certificate to verify the server with over TLS.
 ///
-/// The [`Default`] (anonymous) connects to servers that do not require
-/// authentication, which keeps the existing operator workflow unchanged.
+/// The [`Default`] (anonymous, plaintext) connects to servers that neither
+/// require authentication nor use TLS, which keeps the existing operator
+/// workflow unchanged.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Context {
     credentials: Option<Credentials>,
+    tls_ca: Option<PathBuf>,
 }
 
 impl Context {
-    /// Connect anonymously (no handshake).
+    /// Connect anonymously over plaintext (no handshake, no TLS).
     pub fn anonymous() -> Self {
-        Context { credentials: None }
+        Context {
+            credentials: None,
+            tls_ca: None,
+        }
     }
 
     /// Authenticate as `user` with `password` in the handshake.
@@ -164,24 +179,41 @@ impl Context {
                 user: user.into(),
                 password: password.into(),
             }),
+            tls_ca: None,
         }
     }
 
+    /// Verify the server against the CA certificate at `ca`, enabling TLS.
+    pub fn with_tls_ca(mut self, ca: impl Into<PathBuf>) -> Self {
+        self.tls_ca = Some(ca.into());
+        self
+    }
+
     /// Resolve credentials from `--user`/`--password`, falling back to
-    /// `REDUNT_USER`/`REDUNT_PASSWORD`. Both must be supplied together or not at
+    /// `REDUNT_USER`/`REDUNT_PASSWORD`, and the CA from `--tls-ca`, falling back
+    /// to `REDUNT_TLS_CA`. User and password must be supplied together or not at
     /// all; supplying only one is a usage error.
     pub fn from_args(args: &[String]) -> Result<Self> {
         let user = optional_flag(args, "--user")?.or_else(|| std::env::var("REDUNT_USER").ok());
         let password =
             optional_flag(args, "--password")?.or_else(|| std::env::var("REDUNT_PASSWORD").ok());
-        match (user, password) {
-            (None, None) => Ok(Context::anonymous()),
-            (Some(user), Some(password)) => Ok(Context::credentials(user, password)),
-            _ => Err(CliError::Usage(
-                "--user and --password must be supplied together (or set REDUNT_USER/REDUNT_PASSWORD)"
-                    .into(),
-            )),
-        }
+        let credentials = match (user, password) {
+            (None, None) => None,
+            (Some(user), Some(password)) => Some(Credentials { user, password }),
+            _ => {
+                return Err(CliError::Usage(
+                    "--user and --password must be supplied together (or set REDUNT_USER/REDUNT_PASSWORD)"
+                        .into(),
+                ));
+            }
+        };
+        let tls_ca = optional_flag(args, "--tls-ca")?
+            .or_else(|| std::env::var("REDUNT_TLS_CA").ok())
+            .map(PathBuf::from);
+        Ok(Context {
+            credentials,
+            tls_ca,
+        })
     }
 }
 
@@ -424,7 +456,7 @@ pub fn run(args: &[String]) -> Result<()> {
 /// Open one connection to `addr`, authenticate if the context carries
 /// credentials, send `req`, and read the single reply.
 fn call_server(addr: SocketAddr, req: &Request, ctx: &Context) -> Result<Response> {
-    let mut stream = TcpStream::connect(addr)?;
+    let mut stream = connect(addr, ctx)?;
     authenticate_client(&mut stream, ctx)?;
     write_request(&mut stream, req)?;
     let resp = read_response(&mut stream)?
@@ -437,13 +469,24 @@ fn call_server(addr: SocketAddr, req: &Request, ctx: &Context) -> Result<Respons
     }
 }
 
+/// Open the transport to `addr`: a TLS stream when the context names a CA,
+/// otherwise a plaintext `TcpStream`.
+fn connect(addr: SocketAddr, ctx: &Context) -> Result<Box<dyn ReadWrite>> {
+    if let Some(ca) = &ctx.tls_ca {
+        return Ok(client_connect(addr, ca)?);
+    }
+    let stream: Box<dyn ReadWrite> = Box::new(TcpStream::connect(addr)?);
+    Ok(stream)
+}
+
 /// Run the wire authentication handshake when credentials are configured.
 ///
 /// The client opens the handshake with `AuthStart`; a server that requires
 /// authentication answers with a challenge nonce, which we prove with
 /// `HMAC-SHA256(password, nonce)`. A server that does not require authentication
-/// answers `AuthOk` immediately, so the same client works against both.
-fn authenticate_client(stream: &mut TcpStream, ctx: &Context) -> Result<()> {
+/// answers `AuthOk` immediately, so the same client works against both. Generic
+/// over the transport so the handshake runs over plaintext or TLS alike.
+fn authenticate_client<S: Read + Write>(stream: &mut S, ctx: &Context) -> Result<()> {
     let Some(creds) = &ctx.credentials else {
         return Ok(());
     };

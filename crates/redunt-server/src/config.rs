@@ -11,6 +11,7 @@ use redunt_query::QueryLimits;
 
 use crate::auth::AuthConfig;
 use crate::logging::LoggingConfig;
+use crate::tls::TlsConfig;
 
 /// Runtime and wire configuration for one single-node `redunt-server` process.
 #[derive(Clone, Debug)]
@@ -32,6 +33,9 @@ pub struct ServerConfig {
     /// Wire-authentication configuration (`REDUNT_AUTH` + `REDUNT_AUTH_USERS`).
     /// Default is disabled so `make dev` needs no environment (P1.4c).
     pub auth: AuthConfig,
+    /// Wire-transport encryption (`REDUNT_TLS_CERT` + `REDUNT_TLS_KEY`). Default
+    /// is plaintext so `make dev` needs no environment (P1.4d).
+    pub tls: TlsConfig,
 }
 
 /// The default wire port.
@@ -69,9 +73,11 @@ impl ServerConfig {
         };
         let logging = LoggingConfig::from_env().map_err(|e| ConfigError::Logging(e.to_string()))?;
         let auth = AuthConfig::from_env().map_err(|e| ConfigError::Auth(e.to_string()))?;
+        let tls = TlsConfig::from_env().map_err(|e| ConfigError::Tls(e.to_string()))?;
         let mut config = Self::new(bind, data_dir, shards, queue_depth)?;
         config.logging = logging;
         config.auth = auth;
+        config.tls = tls;
         Ok(config)
     }
 
@@ -96,6 +102,7 @@ impl ServerConfig {
             limits: QueryLimits::default(),
             logging: LoggingConfig::default(),
             auth: AuthConfig::disabled(),
+            tls: TlsConfig::disabled(),
         })
     }
 }
@@ -124,6 +131,9 @@ pub enum ConfigError {
     /// The wire-authentication configuration was invalid.
     #[error("invalid authentication configuration: {0}")]
     Auth(String),
+    /// The wire-transport-encryption configuration was invalid.
+    #[error("invalid TLS configuration: {0}")]
+    Tls(String),
 }
 
 /// One shard per available core, capped so a tiny container does not spawn dozens

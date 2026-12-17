@@ -13,6 +13,7 @@
 //! - Ping/Health/table-listing are answered by the runtime itself (they span all
 //!   shards); every per-table request is routed.
 
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{sync_channel, SyncSender};
@@ -359,7 +360,10 @@ fn is_write(req: &Request) -> bool {
 /// authentication (P1.4c). Returns `true` if the connection may proceed to serve
 /// requests; on `false` the caller closes the connection (an error frame has
 /// already been written where possible).
-fn authenticate(stream: &mut TcpStream, auth: &AuthConfig, peer: &str) -> bool {
+///
+/// Generic over the transport so the handshake runs unchanged over a plain
+/// `TcpStream` or an encrypted TLS stream (P1.4d).
+fn authenticate<S: Read + Write>(stream: &mut S, auth: &AuthConfig, peer: &str) -> bool {
     if !auth.is_required() {
         return true;
     }
@@ -414,7 +418,7 @@ fn authenticate(stream: &mut TcpStream, auth: &AuthConfig, peer: &str) -> bool {
 }
 
 /// Write an `Unauthorized` error frame for a rejected connection.
-fn reject(stream: &mut TcpStream, peer: &str, message: &str) {
+fn reject<S: Write>(stream: &mut S, peer: &str, message: &str) {
     warn!(peer, message, "connection rejected");
     let _ = write_response(
         stream,
@@ -427,11 +431,11 @@ fn reject(stream: &mut TcpStream, peer: &str, message: &str) {
 
 /// Serve one client connection: authenticate, then read frames, dispatch, write
 /// replies, until the peer closes or a framing error ends the conversation.
-fn serve_connection(mut stream: TcpStream, runtime: Arc<Runtime>) {
-    let peer = stream
-        .peer_addr()
-        .map(|a| a.to_string())
-        .unwrap_or_else(|_| "unknown".to_string());
+///
+/// Generic over the transport: the same conversation runs over a plain
+/// `TcpStream` or an encrypted TLS stream (P1.4d); `peer` is captured by the
+/// caller before any TLS wrapping.
+fn serve_connection<S: Read + Write>(mut stream: S, peer: String, runtime: Arc<Runtime>) {
     debug!(peer = %peer, "client connected");
     if authenticate(&mut stream, &runtime.auth, &peer) {
         // A clean EOF, a truncated frame, or a failed write all end the conversation.
@@ -445,21 +449,47 @@ fn serve_connection(mut stream: TcpStream, runtime: Arc<Runtime>) {
     debug!(peer = %peer, "client disconnected");
 }
 
+/// Serve one accepted socket, wrapping it in TLS when the server is configured
+/// for it. The peer address is read from the socket before any wrapping so it is
+/// still available for logging.
+fn serve_socket(stream: TcpStream, tls: Option<Arc<rustls::ServerConfig>>, runtime: Arc<Runtime>) {
+    let peer = stream
+        .peer_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_else(|_| "unknown".to_string());
+    match tls {
+        Some(config) => match rustls::ServerConnection::new(config) {
+            Ok(conn) => serve_connection(rustls::StreamOwned::new(conn, stream), peer, runtime),
+            Err(err) => warn!(peer = %peer, error = %err, "TLS setup failed"),
+        },
+        None => serve_connection(stream, peer, runtime),
+    }
+}
+
 /// A bound single-node server: a runtime plus its listening socket, ready to
 /// [`Server::run`]. Splitting "bind" from "run" lets a caller (or a test) learn
 /// the actual address before the accept loop begins.
 pub struct Server {
     runtime: Arc<Runtime>,
     listener: TcpListener,
+    /// The TLS listener configuration, or `None` for plaintext (P1.4d).
+    tls: Option<Arc<rustls::ServerConfig>>,
 }
 
 impl Server {
     /// Open every shard and bind the wire listener. Opens the data directory's
     /// shards first so a startup failure is reported before we advertise a port.
     pub fn bind(config: &ServerConfig) -> Result<Self, Box<dyn std::error::Error>> {
+        // Resolve TLS before we advertise a port: a bad certificate or key
+        // should fail startup loudly rather than accept connections in the clear.
+        let tls = config.tls.server_config()?;
         let runtime = Arc::new(Runtime::boot(config)?);
         let listener = TcpListener::bind(config.bind)?;
-        Ok(Server { runtime, listener })
+        Ok(Server {
+            runtime,
+            listener,
+            tls,
+        })
     }
 
     /// The address the wire listener is bound to.
@@ -471,14 +501,19 @@ impl Server {
     /// connection keeps the wire loop synchronous; a storage operation is never
     /// deferred to an async task (ADR-008).
     pub fn run(self) -> std::io::Result<()> {
-        let Server { runtime, listener } = self;
+        let Server {
+            runtime,
+            listener,
+            tls,
+        } = self;
         for incoming in listener.incoming() {
             match incoming {
                 Ok(stream) => {
                     let runtime = Arc::clone(&runtime);
+                    let tls = tls.clone();
                     if let Err(err) = thread::Builder::new()
                         .name("redunt-conn".into())
-                        .spawn(move || serve_connection(stream, runtime))
+                        .spawn(move || serve_socket(stream, tls, runtime))
                     {
                         warn!(error = %err, "failed to spawn connection thread");
                     }
@@ -500,6 +535,7 @@ pub fn serve(config: ServerConfig) -> Result<(), Box<dyn std::error::Error>> {
         wire_version = crate::protocol::WIRE_VERSION,
         shards = config.shards,
         data_dir = %config.data_dir.display(),
+        tls = config.tls.is_enabled(),
         "ReduntDB single-node listening"
     );
     server.run()?;

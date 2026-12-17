@@ -14,6 +14,14 @@ pub enum Error {
     #[error("replication factor must be greater than zero")]
     ZeroReplicationFactor,
 
+    /// A node id of zero was requested; the Raft protocol reserves `0`.
+    #[error("node id must be greater than zero")]
+    ZeroNodeId,
+
+    /// No replica in the group currently holds the leader role.
+    #[error("partition {vp} has no leader")]
+    NoLeader { vp: VpId },
+
     /// The same node was placed twice in one replica group.
     #[error("node {node} appears more than once in the replica set")]
     DuplicateNode { node: NodeId },
@@ -45,6 +53,10 @@ pub enum Error {
         upto: u64,
         commit_index: u64,
     },
+
+    /// The underlying consensus library (`etcd-io/raft`) reported an error.
+    #[error("raft: {0}")]
+    Consensus(#[from] raft::Error),
 }
 
 /// Convenience alias for replication results.

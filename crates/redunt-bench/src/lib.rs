@@ -155,6 +155,268 @@ pub mod stats {
     }
 }
 
+/// Config-gated benchmark tiers (`methodology.md` §2).
+///
+/// The default run is the **reduced** tier: small, fast datasets suitable for CI
+/// and quick iteration. Full-size (heavy) runs are opt-in via the environment so
+/// an ordinary `cargo bench` stays quick, while a dedicated measurement host can
+/// request the larger datasets. Every harness sizes its large datasets through
+/// [`tiers::pick`], so the two tiers differ in exactly one place — the input size
+/// — and never in logic.
+pub mod tiers {
+    /// Whether the heavy (full-size) tier is enabled.
+    ///
+    /// True when `REDUNT_BENCH_TIER` equals `full` (case-insensitive) or
+    /// `REDUNT_BENCH_FULL` is `1`.
+    pub fn heavy() -> bool {
+        let tier_full = std::env::var("REDUNT_BENCH_TIER")
+            .map(|v| v.eq_ignore_ascii_case("full"))
+            .unwrap_or(false);
+        let flag = std::env::var("REDUNT_BENCH_FULL")
+            .map(|v| v == "1")
+            .unwrap_or(false);
+        tier_full || flag
+    }
+
+    /// The reduced size by default, or `heavy_n` when the heavy tier is enabled.
+    pub fn pick(reduced: usize, heavy_n: usize) -> usize {
+        if heavy() {
+            heavy_n
+        } else {
+            reduced
+        }
+    }
+}
+
+/// The shared percentile-pass report harness.
+///
+/// Every `harness = false` bench uses the same row model and table renderer so
+/// runs are directly comparable and the rendering lives in one place (not
+/// copy-pasted per bench). A bench builds [`Row`]s with [`lat_row`] (per-op
+/// percentiles) or [`batch_row`] (a single timed batch), then renders them with
+/// [`print_report`].
+pub mod report {
+    use crate::stats::Latency;
+
+    /// One reported measurement.
+    pub struct Row {
+        /// Workload name.
+        pub workload: &'static str,
+        /// Engine/substrate label (e.g. `memory`, `redb`, `json`).
+        pub engine: &'static str,
+        /// Operation count the row covers.
+        pub n: u64,
+        /// Per-operation latency percentiles (`None` for a single-batch row).
+        pub latency: Option<Latency>,
+        /// Throughput in `unit` per second.
+        pub throughput: f64,
+        /// Throughput unit (e.g. `ops/s`, `rows/s`, `pages/s`).
+        pub unit: &'static str,
+        /// Free-form note recorded with the row.
+        pub notes: String,
+    }
+
+    /// Build a row from a per-operation latency sample set; `n` is the op count.
+    pub fn lat_row(
+        workload: &'static str,
+        engine: &'static str,
+        n: u64,
+        lat: Latency,
+        unit: &'static str,
+        notes: String,
+    ) -> Row {
+        let secs = lat.total_ns() / 1e9;
+        let throughput = if secs > 0.0 {
+            n as f64 / secs
+        } else {
+            f64::INFINITY
+        };
+        Row {
+            workload,
+            engine,
+            n,
+            latency: Some(lat),
+            throughput,
+            unit,
+            notes,
+        }
+    }
+
+    /// Build a row from a single timed batch of `n` operations (percentiles n/a).
+    pub fn batch_row(
+        workload: &'static str,
+        engine: &'static str,
+        n: u64,
+        total_ns: u64,
+        unit: &'static str,
+        notes: String,
+    ) -> Row {
+        let secs = total_ns as f64 / 1e9;
+        let throughput = if secs > 0.0 {
+            n as f64 / secs
+        } else {
+            f64::INFINITY
+        };
+        Row {
+            workload,
+            engine,
+            n,
+            latency: None,
+            throughput,
+            unit,
+            notes,
+        }
+    }
+
+    /// Best-effort host metadata captured at run time (never guessed).
+    pub fn env_meta() -> String {
+        let read = |p: &str| std::fs::read_to_string(p).ok();
+        let hostname = read("/etc/hostname")
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| "unknown".into());
+        let os = read("/etc/os-release")
+            .and_then(|s| {
+                s.lines().find(|l| l.starts_with("PRETTY_NAME=")).map(|l| {
+                    l.trim_start_matches("PRETTY_NAME=")
+                        .trim_matches('"')
+                        .to_string()
+                })
+            })
+            .unwrap_or_else(|| "unknown".into());
+        let cpu = read("/proc/cpuinfo")
+            .and_then(|s| {
+                s.lines()
+                    .find(|l| l.starts_with("model name"))
+                    .and_then(|l| l.split(':').nth(1))
+                    .map(|v| v.trim().to_string())
+            })
+            .unwrap_or_else(|| "unknown".into());
+        let cores = std::thread::available_parallelism()
+            .map(|c| c.get().to_string())
+            .unwrap_or_else(|_| "unknown".into());
+        format!(
+            "host={hostname}; os=\"{os}\"; cpu=\"{cpu}\"; logical_cores={cores}; arch={}",
+            std::env::consts::ARCH
+        )
+    }
+
+    /// Resident set size in KiB, from `/proc/self/status` (0 on non-Linux).
+    pub fn rss_kib() -> u64 {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find(|l| l.starts_with("VmRSS:"))
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .and_then(|v| v.parse().ok())
+            })
+            .unwrap_or(0)
+    }
+
+    /// Format a nanosecond value as microseconds with two decimals.
+    pub fn fmt_us(ns: u64) -> String {
+        format!("{:.2}", ns as f64 / 1000.0)
+    }
+
+    /// Format a throughput value (whole number, or `inf`).
+    pub fn fmt_num(v: f64) -> String {
+        if v.is_finite() {
+            format!("{v:.0}")
+        } else {
+            "inf".into()
+        }
+    }
+
+    /// The active tier label plus its enabling hint.
+    pub fn tier_line() -> String {
+        format!(
+            "{} (REDUNT_BENCH_TIER=full / REDUNT_BENCH_FULL=1 enables heavy)",
+            if crate::tiers::heavy() {
+                "heavy"
+            } else {
+                "reduced"
+            }
+        )
+    }
+
+    /// A full percentile-pass report: banner, metadata, the measurement table,
+    /// and trailing `notes:` footnotes.
+    pub struct Report<'a> {
+        /// Banner title (e.g. `projections — percentile pass (Exp.4)`).
+        pub title: &'a str,
+        /// The `env-id :` value line.
+        pub env_id: &'a str,
+        /// Extra labelled metadata lines printed after `env-id`.
+        pub extra: Vec<(&'a str, String)>,
+        /// Whether to print the tier line (only the tier-gated benches).
+        pub tier: bool,
+        /// The rows to render.
+        pub rows: &'a [Row],
+        /// Process RSS at run start, in KiB.
+        pub rss_start_kib: u64,
+        /// Process RSS at run end, in KiB.
+        pub rss_end_kib: u64,
+        /// Trailing notes (the leading `notes: ` is added here).
+        pub footnotes: Vec<&'a str>,
+    }
+
+    /// Render a [`Report`] to stdout.
+    pub fn print_report(r: &Report<'_>) {
+        println!();
+        println!("================================================================");
+        println!(" {}", r.title);
+        println!("================================================================");
+        println!("env-id            : {}", r.env_id);
+        println!(
+            "commit            : {}",
+            option_env!("REDUNT_COMMIT").unwrap_or("see commit hash of this run")
+        );
+        if r.tier {
+            println!("tier              : {}", tier_line());
+        }
+        println!("host              : {}", env_meta());
+        println!(
+            "memory (VmRSS)    : start {} KiB -> end {} KiB (delta {} KiB)",
+            r.rss_start_kib,
+            r.rss_end_kib,
+            r.rss_end_kib as i64 - r.rss_start_kib as i64
+        );
+        for (label, value) in &r.extra {
+            println!("{label}: {value}");
+        }
+        println!();
+        println!(
+            "{:<22} {:<7} {:>8} {:>10} {:>10} {:>10} {:>10} {:>13} {:<10} notes",
+            "workload", "engine", "n", "p50_us", "p90_us", "p95_us", "p99_us", "throughput", "unit"
+        );
+        println!("{}", "-".repeat(150));
+        for row in r.rows {
+            let (p50, p90, p95, p99) = match &row.latency {
+                Some(l) => (fmt_us(l.p50), fmt_us(l.p90), fmt_us(l.p95), fmt_us(l.p99)),
+                None => ("-".into(), "-".into(), "-".into(), "-".into()),
+            };
+            println!(
+                "{:<22} {:<7} {:>8} {:>10} {:>10} {:>10} {:>10} {:>13} {:<10} {}",
+                row.workload,
+                row.engine,
+                row.n,
+                p50,
+                p90,
+                p95,
+                p99,
+                fmt_num(row.throughput),
+                row.unit,
+                row.notes
+            );
+        }
+        println!("{}", "-".repeat(150));
+        for f in &r.footnotes {
+            println!("notes: {f}");
+        }
+        println!();
+    }
+}
+
 /// Generate `n` deterministic records (they share one generated id sequence).
 pub fn gen_records(n: usize, seed: u64) -> Vec<Record> {
     let mut rng = SplitMix64::new(seed);

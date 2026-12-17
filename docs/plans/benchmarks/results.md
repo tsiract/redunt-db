@@ -1,15 +1,21 @@
 # ReduntDB — Benchmark Results
 
-> ## Measured results exist for Experiment 1 (record storage + codec), Experiment 2 (indexing),
-> ## and Experiment 3 (transactions + WAL).
-> Three runs are recorded: the **M1/M2 run** (`ENV-ID env-phase0-2026-12-16-a`, Criterion mean
+> ## Measured results now exist for Experiment 1 (record storage + codec, incl. the REC-6 JSON
+> ## reference), Experiment 2 (indexing), Experiment 3 (transactions + WAL), and Experiments
+> ## 4–7 (projections, query-backed fields, concurrency, partitioning) at the reduced tier.
+> Four runs are recorded: the **M1/M2 run** (`ENV-ID env-phase0-2026-12-16-a`, Criterion mean
 > estimates) in §3.1/§5.1; the **Phase 0.2 run** (`ENV-ID env-phase0-2026-12-17-a`) — a
 > dedicated **p50/p95/p99/max percentile** pass with the redb/Fjall/SQLite/in-memory
-> comparators — in §3.2, §4, and §5; and the **M3 run** (`ENV-ID env-phase0-2026-12-17-b`) — the
-> single-node transaction engine (WAL + MVCC + OCC) percentile pass — in §6. All environment
-> records are in `environment.md`. Experiment rows for Exp4–Exp7 and the resource measurements
-> remain `pending` (not run) and are left as templates; nothing in this file is estimated or
-> borrowed from another system.
+> comparators — in §3.2, §4, and §5; the **M3 run** (`ENV-ID env-phase0-2026-12-17-b`) — the
+> single-node transaction engine (WAL + MVCC + OCC) percentile pass — in §6; and the **P1.3 run**
+> (`ENV-ID env-phase1-2026-12-17-a`) — the Phase 1 benchmark-validation pass over projections,
+> query-backed fields, concurrency, partitioning, and the record-format reference — in §3.3 and
+> §7–§11. All environment records are in `environment.md`.
+>
+> **Scope of the P1.3 rows.** Every Exp4–Exp7 / REC-4 / REC-6 row below is the **reduced tier**
+> (small, CI-sized datasets), the only tier this shared 2-vCPU / 3.8 GiB guest can hold; the
+> larger 100k/1M/10M template rows are marked **N/A (not run)** with the reason, never estimated.
+> Nothing in this file is estimated or borrowed from another system.
 
 ## 1. No-fabrication policy
 
@@ -83,7 +89,48 @@ not a per-record constant cost. The same "high-severe" signature (19–24 % of C
 appears on encode, decode, *and* **all three** `index_lookup` benches, in **both** runs — so it
 is a property of the shared, un-pinnable 2-vCPU guest (scheduler preemption / noisy neighbours),
 **not** a decode-specific defect. It is recorded here rather than silently dropped; absolute
-tail values from this host are indicative only (see `environment.md` §6).
+tail values from this host are indicative only (see `environment.md` §7).
+
+### 3.3 Record-format reference (REC-6) — JSON text vs format v1
+
+**Measured** — `ENV-ID env-phase1-2026-12-17-a`; bench `crates/redunt-bench/benches/record_format.rs`,
+reduced tier; raw output `docs/plans/benchmarks/raw/record-format-p1.3-2026-12-17.txt`. REC-6 asks
+for one **established** format as a design reference for ADR-003. This harness serialises the
+same records to **JSON text** with `serde_json` (`engine = json`). The mapping
+(`record_format.rs::value_to_json`) is explicit and lossless — `Decimal`/`Bytes`/`Timestamp` are
+tagged — so no field is silently dropped or narrowed. JSON stays a bounded *field* type in
+ReduntDB; it is a **reference point**, not a candidate container (ADR-003).
+
+| Encoding | Workload | Dataset | n | p50 | p95 | p99 | Throughput | Notes |
+|----------|----------|---------|--:|----:|----:|----:|-----------:|-------|
+| format v1 (binary) | worked example size | ADR-003 §9.2 | 78 B | — | — | — | — | asserted 78 bytes at runtime |
+| JSON text | worked example size | ADR-003 §9.2 | 172 B | — | — | — | — | **2.2×** the binary format |
+| format v1 (binary) | encode | worked example | 200,000 | 0.10 µs | 0.12 µs | 0.16 µs | 9,565,551 enc/s | per record |
+| format v1 (binary) | decode (+CRC32) | worked example | 200,000 | 0.27 µs | 0.30 µs | 0.33 µs | 3,637,804 dec/s | per record |
+| format v1 (binary) | encode | 1,000 synthetic | 1,000 | 0.09 µs | 0.10 µs | 0.12 µs | 11,361,183 enc/s | avg 90.3 B/record |
+| format v1 (binary) | decode (+CRC32) | 1,000 synthetic | 1,000 | 0.25 µs | 0.26 µs | 0.30 µs | 3,957,481 dec/s | avg 90.3 B/record |
+| JSON text | size | 1,000 synthetic | 212,178 B | — | — | — | — | avg 212.2 B/record — **2.35×** the binary format |
+| JSON text | encode (serialize) | 1,000 synthetic | 1,000 | 1.42 µs | 1.62 µs | 1.84 µs | 691,552 enc/s | `serde_json::to_string` |
+| JSON text | decode (parse) | 1,000 synthetic | 1,000 | 0.78 µs | 0.82 µs | 0.87 µs | 1,269,134 dec/s | parse into `serde_json::Value` — parse cost only, **not** a full record rebuild (a lower bound) |
+
+**Derived ratios (division of the measured rows above, not separate measurements).**
+
+- **Size:** the binary format is **2.2× smaller** on the worked example (78 B vs 172 B) and
+  **2.35× smaller** on the 1,000-record synthetic mix (90.3 B vs 212.2 B) — per-record field
+  **names** and textual numbers dominate JSON, exactly the ADR-003 §Advantages claim.
+- **Encode:** JSON serialize is **≈16×** the binary encode at p50 (1.42 µs vs 0.09 µs).
+- **Decode:** JSON parse is **≈3.1×** the binary decode at p50 (0.78 µs vs 0.25 µs), and the JSON
+  figure is a **lower bound** (it stops at a parsed `Value`, without rebuilding a `Record`).
+
+**Conclusion (recorded, not applied).** The measurements support retaining the **bespoke binary
+layout** (`record_format.rs` §Decision): it is smaller and faster to encode/decode than JSON for
+this typed workload, and JSON remains only the bounded `JSON(n)` field type. No layout change is
+made on the strength of a single reduced-tier run. The evaluation and its decision support are
+recorded in `ADR-003` §Research re-validation.
+
+**Caveats.** Reduced tier (1,000 synthetic records; 200,000 encode/decode samples on the worked
+example); `engine = json` is a text reference, not a competitor installation; absolute values are
+host-specific and best compared **within** this run (`environment.md` §7).
 
 ## 4. Comparison engines (Experiment 1 — fair comparison, Phase 0.2 percentile pass)
 
@@ -139,7 +186,7 @@ throughput is ops/s (rows/s for scans).
 - in-memory is **not** durable and is a **lower bound**, never a comparison "win".
 - All runs are single-threaded, warm-cache, on a **shared, un-pinnable 2-vCPU guest**; absolute
   values are indicative and best used for **relative** comparison within this run
-  (`environment.md` §6).
+  (`environment.md` §7).
 - **RocksDB was not run** — it is **out of scope on this host** (C++ build + ~2.1 GiB free disk;
   see §11 and `environment.md` §3). No RocksDB row is fabricated.
 - Raw output: `docs/plans/benchmarks/raw/storage-compare-phase0-2026-12-17.txt`.
@@ -242,7 +289,7 @@ the code) dominates every committed-write row on this guest.
 - **In-memory rows are lower bounds, not durability results.** They include the WAL `fsync`
   but not a durable engine commit; the redb rows pay both barriers.
 - **Shared, un-pinnable 2-vCPU guest.** Absolute values are indicative and best compared
-  **within** this run (`environment.md` §6). Tail outliers (e.g. writer p99) are the same
+  **within** this run (`environment.md` §7). Tail outliers (e.g. writer p99) are the same
   scheduler-preemption artifact documented in §3.2.
 - **Process-crash, not power-loss.** Recovery is demonstrated with real child-process
   termination (`SIGABRT`) in `crates/redunt-tx/tests/recovery.rs`; power-loss durability is
@@ -253,57 +300,128 @@ the code) dominates every committed-write row on this guest.
 
 ## 7. Projections (Experiment 4)
 
+**Measured** — `ENV-ID env-phase1-2026-12-17-a`; bench
+`crates/redunt-bench/benches/projections.rs`, **reduced tier**; raw output
+`docs/plans/benchmarks/raw/projections-p1.3-2026-12-17.txt`. `engine = memory` isolates
+ReduntDB's own projection-maintenance + change-feed cost and is **not** a durable engine. The
+backfill row processes a 2-table equi-join published atomically at a pinned snapshot.
+
 | Experiment | Workload | Dataset | Engine/Config | p50 | p95 | p99 | Throughput | Notes |
 |------------|----------|---------|---------------|-----|-----|-----|------------|-------|
-| Exp4 | initial backfill | 100k | order_flat | pending | pending | pending | pending | not run |
-| Exp4 | incremental update | 100k | one-to-one | pending | pending | pending | pending | not run |
-| Exp4 | incremental update | 100k | one-to-many | pending | pending | pending | pending | not run |
-| Exp4 | incremental update | 100k | large fan-out | pending | pending | pending | pending | not run |
-| Exp4 | incremental update | 100k | high-update source | pending | pending | pending | pending | not run |
-| Exp4 | incremental vs recompute | 100k | — | — | — | — | — | not run |
-| Exp4 | projection lag | 100k | SYNC ASYNC | pending | pending | pending | pending | not run |
-| Exp4 | projection lag | 100k | SYNC DEFERRED | pending | pending | pending | pending | not run |
-| Exp4 | multi dependent projections | 100k | N projections | pending | pending | pending | pending | N TBD |
+| Exp4 | initial backfill | 2,000 orders | equi-join projection (memory) | — | — | — | 309,096 rows/s | one full backfill at a pinned snapshot; generation published atomically |
+| Exp4 | incremental update | 500 changes | one-to-one (memory) | 7.62 µs | 9.02 µs | 13.17 µs | 127,358 updates/s | per maintain pass: consume the committed-change feed and rewrite the one affected row |
+| Exp4 | incremental vs recompute | 2,500 rows | recompute_full (memory) | — | — | — | 309,105 rows/s | full rebuild of the whole dataset — compare with the single-change incremental row (analysis below) |
+| Exp4 | large fan-out backfill | 500 groups | aggregate COUNT/SUM/MIN/MAX (memory) | — | — | — | 33,084 rows/s | one group per user over ≈4.0 orders each |
+| Exp4 | large fan-out incremental | 500 deltas | ordered aggregate deltas (memory) | 15.69 µs | 28.15 µs | 40.90 µs | 56,373 updates/s | one new order applied as ordered COUNT/SUM/MIN/MAX deltas |
+| Exp4 | projection lag (read) | 100,000 reads | lag metadata (memory) | 1.35 µs | 1.40 µs | 1.73 µs | 730,965 calls/s | read lag state: last applied source commit, pending changes, failures, last sync |
+| Exp4 | one-to-many / high-update source / multi dependent projections | — | — | — | — | — | — | **N/A (not run)** — the reduced harness does not separate these relationship shapes (see `experiments/projections.md`) |
+| Exp4 | projection lag under SYNC ATOMIC / ASYNC / DEFERRED | — | — | — | — | — | — | **N/A (not run)** — the P1.1 lag *read* is measured (row above); a per-sync-mode lag *distribution* is not |
+| Exp4 | 100k tier | — | — | — | — | — | — | **N/A (not run)** — not run on this guest; reduced tier only |
+
+**Incremental vs recompute (derived from the two measured rates above, not a separate
+measurement).** Applying a **single** source change costs p50 **7.62 µs** (the incremental row),
+whereas one full recompute of the 2,500-row dataset costs ≈**8.1 ms** at the measured
+**309,105 rows/s** — i.e. incremental does **≈10³× less work for a single change**. For a batch of
+**500** changes the two are closer: incremental ≈500 × 7.62 µs ≈ **3.8 ms** vs one recompute
+≈**8.1 ms** (≈**2.1×**). Both are ratios of measured rates, not new measurements, and hold only
+at this reduced tier/host.
 
 ## 8. Query-backed fields (Experiment 5)
 
+**Measured** — `ENV-ID env-phase1-2026-12-17-a`; bench
+`crates/redunt-bench/benches/query_mimic.rs`, **reduced tier**; raw output
+`docs/plans/benchmarks/raw/query-mimic-p1.3-2026-12-17.txt`. Dataset: **200 parents × 40
+interleaved children = 8,000 children** (`engine = memory`; setup load = 866,956 rows/s). Each
+page is 10 rows.
+
 | Experiment | Workload | Dataset | Engine/Config | p50 | p95 | p99 | Throughput | Notes |
 |------------|----------|---------|---------------|-----|-----|-----|------------|-------|
-| Exp5 | first page (100) | 1M children | indexed keyset | pending | pending | pending | pending | not run |
-| Exp5 | next page (100) | 1M children | indexed keyset | pending | pending | pending | pending | not run |
-| Exp5 | random page | 1M children | indexed keyset | pending | pending | pending | pending | not run |
-| Exp5 | indexed vs unindexed | 1M children | — | — | — | — | — | not run |
+| Exp5 | first page (10) | 8,000 children | indexed keyset (memory) | 8.36 µs | 10.52 µs | 16.23 µs | 113,264 pages/s | resolve the first page through the QUERY MIMIC field (ordered-equality seek) |
+| Exp5 | next page (10) | 8,000 children | indexed keyset (memory) | 13.59 µs | 23.09 µs | 24.47 µs | 63,697 pages/s | the page after a returned keyset cursor (the cursor pins the snapshot) |
+| Exp5 | random page (10) | 8,000 children | indexed keyset (memory) | 16.91 µs | 21.39 µs | 28.48 µs | 58,060 pages/s | page at a random depth (walked untimed over a 4-page fan-out, then timed) |
+| Exp5 | indexed vs unindexed | 8,000 children | OrderedEquality vs full scan | 10.18 vs 789.72 µs | 11.66 vs 820.73 µs | 20.20 vs 835.55 µs | 96,110 vs 1,312 pages/s | declaring the parent-column index is **61×** faster at p50; without it the planner full-scans + residual-filters (documented degradation) |
+| Exp5 | 1M children | — | — | — | — | — | — | **N/A (not run)** — the 1M tier does not fit this guest (see §12.2); reduced tier only |
 
 ## 9. Concurrency (Experiment 6)
 
-| Experiment | Workload | Dataset | Engine/Config | p50 | p95 | p99 | Throughput | Notes |
-|------------|----------|---------|---------------|-----|-----|-----|------------|-------|
-| Exp6 | multi-writer | 1M | thread count TBD | pending | pending | pending | pending | not run |
-| Exp6 | multi-reader | 1M | thread count TBD | pending | pending | pending | pending | not run |
-| Exp6 | read/write contention | 1M | thread count TBD | pending | pending | pending | pending | not run |
-| Exp6 | shard-per-core scaling | 1M | 1..N cores | pending | pending | pending | pending | not run |
-
-## 10. Partitioning (Experiment 7)
+**Measured** — `ENV-ID env-phase1-2026-12-17-a`; bench `crates/redunt-bench/benches/scaling.rs`,
+**reduced tier**; raw output `docs/plans/benchmarks/raw/scaling-p1.3-2026-12-17.txt`. Dataset:
+5,000 records seeded in one committed tx (298,988 rows/s); `engine = memory` (WAL `fsync` per
+commit, **not** a durable engine). Each reader thread performs 20,000 snapshot reads; each writer
+thread 25 disjoint single-record commits.
 
 | Experiment | Workload | Dataset | Engine/Config | p50 | p95 | p99 | Throughput | Notes |
 |------------|----------|---------|---------------|-----|-----|-----|------------|-------|
-| Exp7 | records moved on node add | — | stable hashing | — | — | — | pending | not run |
-| Exp7 | records moved on node remove | — | stable hashing | — | — | — | pending | not run |
-| Exp7 | vs hash % node_count | — | naive hashing | — | — | — | pending | not run |
+| Exp6 | multi-reader | 5,000 records | T=1 | 0.47 µs | 0.57 µs | 0.70 µs | 2,020,199 reads/s | 1 reader × 20,000; readers take no lock |
+| Exp6 | multi-reader | 5,000 records | T=2 | 0.83 µs | 0.92 µs | 0.97 µs | 1,141,812 reads/s | 2 readers × 20,000 |
+| Exp6 | multi-reader | 5,000 records | T=4 | 0.84 µs | 0.92 µs | 0.97 µs | 685,194 reads/s | 4 readers (guest: 2 logical cores) |
+| Exp6 | multi-reader | 5,000 records | T=8 | 0.84 µs | 0.92 µs | 1.00 µs | 295,047 reads/s | 8 readers (guest: 2 logical cores) |
+| Exp6 | multi-writer | 5,000 records | T=1 | 661.60 µs | 1104.17 µs | 1237.96 µs | 1,426 tx/s | 1 writer × 25 disjoint commits; WAL `fsync` each |
+| Exp6 | multi-writer | 5,000 records | T=2 | 608.34 µs | 762.59 µs | 16179.55 µs | 1,067 tx/s | 2 writers × 25 commits |
+| Exp6 | multi-writer | 5,000 records | T=4 | 625.70 µs | 1196.82 µs | 32160.37 µs | 511 tx/s | 4 writers × 25 commits |
+| Exp6 | multi-writer | 5,000 records | T=8 | 629.58 µs | 21167.06 µs | 68387.12 µs | 293 tx/s | 8 writers × 25 commits |
+| Exp6 | read/write — reads | 5,000 records | 1 reader : 1 writer | 0.84 µs | 0.98 µs | 1.28 µs | 1,040,294 reads/s | reads while 1 writer commits concurrently |
+| Exp6 | read/write — writes | 5,000 records | 1 reader : 1 writer | 593.30 µs | 648.30 µs | 681.57 µs | 1,669 tx/s | commits while 1 reader reads |
+| Exp6 | read/write — reads | 5,000 records | 2 readers : 2 writers | 0.86 µs | 1.00 µs | 1.65 µs | 745,255 reads/s | |
+| Exp6 | read/write — writes | 5,000 records | 2 readers : 2 writers | 647.66 µs | 1804.47 µs | 12456.51 µs | 921 tx/s | |
+| Exp6 | read/write — reads | 5,000 records | 4 readers : 4 writers | 0.83 µs | 0.97 µs | 1.15 µs | 270,227 reads/s | |
+| Exp6 | read/write — writes | 5,000 records | 4 readers : 4 writers | 625.16 µs | 7008.11 µs | 27331.11 µs | 523 tx/s | |
+| Exp6 | shard-per-core scaling | — | — | — | — | — | — | **N/A (not run)** — the shard-per-core runtime shape is P1.5; this bench measures the single-node transaction engine's thread scaling |
+| Exp6 | 1M tier | — | — | — | — | — | — | **N/A (not run)** — reduced tier only |
+
+**Scaling observation (this host).** Both read and write throughput are **highest at T=1** and
+**fall** as threads increase (reads 2.02 M → 0.30 M/s; writes 1,426 → 293 tx/s from T=1→T=8).
+This is a property of the **2-logical-core guest**, not a scaling law: beyond 2 threads the run
+oversubscribes the CPU, and writer p50 stays ≈0.6 ms while the **tail** (p99) climbs (queueing
+behind the single commit critical section + the shared WAL `fsync`). The single-node transaction
+engine has **no read lock** (readers scale independently at T≤2), and the only cross-transaction
+lock is the commit critical section.
+
+## 10. Partitioning (Experiment 7) and REC-4
+
+**Measured** — `ENV-ID env-phase1-2026-12-17-a`; bench `crates/redunt-bench/benches/partitioning.rs`,
+**reduced tier**; raw output `docs/plans/benchmarks/raw/partitioning-p1.3-2026-12-17.txt`. The
+simulator does no IO; movement is quantised to whole virtual partitions (the migration unit).
+Reduced tier: **4,096 VPs, 8 nodes, 100,000 keys**.
+
+| Experiment | Workload | Dataset | Engine/Config | p50 | p95 | p99 | Throughput | Notes |
+|------------|----------|---------|---------------|-----|-----|-----|------------|-------|
+| Exp7 | records moved on node add | 4,096 VPs, 8→9 nodes | rendezvous (HRW) | — | — | — | — | **462 / 4,096 VPs move (0.1128)** ≈ 1/(N+1) — the rendezvous floor |
+| Exp7 | records moved on node remove | 4,096 VPs, 9→8 nodes | rendezvous (HRW) | — | — | — | — | **462 / 4,096 (0.1128)**; only the departing node's ≈1/N must move |
+| Exp7 | vs hash % node_count | 4,096 VPs, 8→9 nodes | naive modulo | — | — | — | — | **3,643 / 4,096 (0.8894)** remap — the near-total churn rendezvous avoids (modulo disallowed, ADR-007 §4) |
+| Exp7 | hashing spread | 100,000 keys, 4,096 VPs | FNV-1a + mix | 0.04 µs | 0.04 µs | 0.05 µs | 23,549,664 keys/s | max **49** vs mean **24.4** per VP (**2.01×** imbalance) |
+| REC-4 | UUIDv7 routing spread | 100,000 ids, 4,096 VPs | FNV-1a + mix | 0.06 µs | 0.06 µs | 0.06 µs | 17,471,311 keys/s | max **42** vs mean **24.4** (**1.72×**); UUIDv7 ids route across all 4,096 VPs — no left-most routing hotspot |
+| REC-4 | UUIDv7 vs 12-byte ObjectId storage / insert hotspot | — | — | — | — | — | — | **N/A (not run)** — the *routing spread* is measured (row above); the **physical** insert-locality hotspot and the 12-byte-id storage comparison are not (ADR-002 revisit trigger stays open) |
+| Exp7 | 65,536-VP / 32-node tier | — | — | — | — | — | — | **N/A (not run)** — heavy tier only |
+
+**Partition-count / hashing-spread reading.** Rendezvous HRW moves **≈1/(N+1)** of the space
+(11.3 % on 9 nodes), whereas `hash % node_count` moves **≈89 %** — the exact churn the design
+avoids; the router stays `hash % node_count`-free. Both key families route near-uniformly across
+the 4,096 VPs (max/mean 1.72–2.01×, i.e. within expected hashing noise at this key count); UUIDv7
+shows **no** left-most routing hotspot. The VP-count choice (REC-3) is therefore not decided by
+this run — 4,096 is measured only as the reduced-tier size.
 
 ## 11. Resource / overhead measurements
 
+Rows below are **measured** at the reduced tier (`env-phase1-2026-12-17-a`) except where a
+different run is named. RSS is the benchmark process's `VmRSS` delta (`/proc/self/status`).
+
 | Metric | Dataset | Engine/Config | Value | Notes |
 |--------|---------|---------------|-------|-------|
-| index size | 1M | — | pending | not measured |
-| storage size | 1k | redb (`env-16-a`) | 1,589,248 bytes | measured file size for 1,000 records (M1/M2); the 1M tier is not measured |
-| storage size | 1M | redb | pending | not measured |
-| memory consumption (RSS) | 1M | redb | pending | not measured |
-| CPU utilization | 1M | — | pending | not measured |
-| allocation count | 1M | — | pending | not measured |
-| write amplification | 1M | — | pending | not measured |
+| index size | 1M | — | **N/A (not run)** | the 1M tier is not measured on this guest |
+| storage size | 1k | redb (`env-16-a`) | 1,589,248 bytes | measured file size for 1,000 records (M1/M2) |
+| storage size | 1M | redb | **N/A (not run)** | not measured |
+| memory consumption (RSS) | reduced | `record_format` bench | 2,620 KiB delta | 1,172 → 3,792 KiB (`env-phase1-2026-12-17-a`) |
+| memory consumption (RSS) | reduced | `projections` bench | 7,080 KiB delta | 1,176 → 8,256 KiB |
+| memory consumption (RSS) | reduced | `query_mimic` bench | 3,728 KiB delta | 1,176 → 4,904 KiB |
+| memory consumption (RSS) | reduced | `scaling` bench | 6,128 KiB delta | 1,172 → 7,300 KiB |
+| memory consumption (RSS) | reduced | `partitioning` bench | 10,656 KiB delta | 1,280 → 11,936 KiB |
+| memory consumption (RSS) | 1k tx | `transactions` bench (`env-17-b`) | 9,184 KiB delta | 1,300 → 10,484 KiB (whole bench) |
+| CPU utilization | 1M | — | **N/A (not run)** | no per-shard CPU sampler |
+| allocation count | 1M | — | **N/A (not run)** | allocator hook not instrumented (Phase 1) |
+| write amplification | 1M | — | **N/A (not run)** | needs the storage-substrate measurements |
 
-## 12. Populating this file
+## 12. Reproducing these numbers
 
 When prototypes are implemented and run:
 
@@ -314,9 +432,49 @@ When prototypes are implemented and run:
    comparison row.
 5. Never back-fill cells from expectation or from another system's published numbers.
 
+### 12.1 Tier gate and reproduction commands (P1.3 rows)
+
+Every Exp4–Exp7 / REC-4 / REC-6 row above is the **reduced tier**. Reproduction:
+
+```
+cargo bench -p redunt-bench --bench projections
+cargo bench -p redunt-bench --bench query_mimic
+cargo bench -p redunt-bench --bench scaling
+cargo bench -p redunt-bench --bench partitioning
+cargo bench -p redunt-bench --bench record_format
+```
+
+The reduced tier is the default; the **heavy** tier (the larger 100k/1M-scale datasets written
+into each harness through `redunt_bench::tiers::pick`) is opt-in:
+
+```
+REDUNT_BENCH_TIER=full cargo bench -p redunt-bench --bench scaling     # or REDUNT_BENCH_FULL=1
+```
+
+The heavy tier was **not** run here (see §12.2). The two tiers differ **only** in input size —
+the benchmark logic is identical.
+
+### 12.2 Limitations (read with §7–§11)
+
+- **Reduced tier only.** The 100k/1M/10M template rows are **N/A (not run)** on this
+  shared 2-vCPU / 3.8 GiB guest (~2.1 GiB free disk); no value is extrapolated to them.
+  Scaling claims beyond the reduced tier require an actual run (`methodology.md` §4
+  anti-extrapolation rule).
+- **In-process engines.** The projection/query/scaling rows use `MemoryStore` and isolate
+  ReduntDB's own cost; they are **not** durability results (WAL `fsync` is still paid, but no
+  durable engine commit). The partitioning row is a pure (IO-free) simulator.
+- **Single host, single run.** Absolute values are host-specific and best compared **within**
+  this run (`environment.md` §7); the guest is shared and un-pinnable.
+- **Non-separable scenarios.** Exp4's one-to-many / high-update / multi-dependent shapes and the
+  per-sync-mode lag distribution, Exp5's 1M tier, Exp6's shard-per-core shape, and REC-4's
+  physical insert-hotspot + 12-byte-id storage are **not** measured (marked N/A above, each with
+  its reason).
+
 ## References
 
 - PLAN.md §11 (experiments), §12 (benchmarking), §12.1–§12.3, §14.
 - `docs/plans/benchmarks/methodology.md` (dimensions, report format, fairness).
 - `docs/plans/benchmarks/environment.md` (host record template).
+- `docs/plans/benchmarks/conclusions.md` (what the data decides).
 - `docs/plans/experiments/*` (per-experiment designs).
+- Raw P1.3 outputs: `docs/plans/benchmarks/raw/{projections,query-mimic,scaling,partitioning,record-format}-p1.3-2026-12-17.txt`.

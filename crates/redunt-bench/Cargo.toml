@@ -12,12 +12,16 @@ redunt-core = { path = "../redunt-core" }
 redunt-storage = { path = "../redunt-storage" }
 redunt-index = { path = "../redunt-index" }
 redunt-tx = { path = "../redunt-tx" }
+redunt-projection = { path = "../redunt-projection" }
+redunt-query = { path = "../redunt-query" }
+redunt-partition = { path = "../redunt-partition" }
 
 [dev-dependencies]
 criterion = { workspace = true }
 tempfile = { workspace = true }
 fjall = { workspace = true }
 rusqlite = { workspace = true }
+serde_json = { workspace = true }
 
 [[bench]]
 name = "record_codec"
@@ -33,4 +37,24 @@ harness = false
 
 [[bench]]
 name = "transactions"
+harness = false
+
+[[bench]]
+name = "projections"
+harness = false
+
+[[bench]]
+name = "query_mimic"
+harness = false
+
+[[bench]]
+name = "scaling"
+harness = false
+
+[[bench]]
+name = "partitioning"
+harness = false
+
+[[bench]]
+name = "record_format"
 harness = false

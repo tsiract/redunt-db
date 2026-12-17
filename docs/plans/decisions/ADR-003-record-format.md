@@ -197,6 +197,27 @@ from an assertion into a verified property; no layout changed. The open tunables
 (overflow threshold, null-bitmap, CRC32 vs CRC32C/xxHash, varint vs fixed `commit_timestamp`),
 and the Experiment-1 measurements, remain open and are unaffected.
 
+### Outcome — REC-6 adopted (measurement-only): JSON text as the reference format
+
+REC-6 asked for one **established** format as a design reference. The Phase 1 benchmark-validation
+pass (`ENV-ID env-phase1-2026-12-17-a`; `crates/redunt-bench/benches/record_format.rs`; raw output
+`docs/plans/benchmarks/raw/record-format-p1.3-2026-12-17.txt`) adds a **JSON text** reference
+(`serde_json`) over the *same* records, with an explicit lossless `Value`→JSON mapping (tagged
+`Decimal`/`Bytes`/`Timestamp`; no field silently dropped). Measured (reduced tier, `results.md`
+§3.3):
+
+- **Size:** binary **2.2× smaller** on the ADR-003 §9.2 worked example (78 B vs 172 B) and
+  **2.35× smaller** on a 1,000-record synthetic mix (90.3 B vs 212.2 B).
+- **Encode:** JSON serialize ≈**16×** the binary encode at p50 (1.42 µs vs 0.09 µs).
+- **Decode:** JSON parse ≈**3.1×** the binary decode at p50 (0.78 µs vs 0.25 µs), and the JSON
+  figure is a **lower bound** (it does not rebuild a `Record`).
+
+These measurements **support retaining the bespoke binary layout** and keeping JSON only as the
+bounded `JSON(n)` field type; they corroborate the §Advantages claim (no per-value key strings,
+denser integers). **No layout change is made** on a single reduced-tier run, and the
+open tunables above remain open. The full per-run numbers, caveats, and reproduction commands are
+in `results.md` §3.3 and §12.1.
+
 ## References
 
 - RFC 9562 — *UUIDs* (UUIDv7), for the fixed 16-byte `record_id`. https://www.rfc-editor.org/rfc/rfc9562

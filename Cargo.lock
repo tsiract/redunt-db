@@ -790,9 +790,13 @@ dependencies = [
  "fjall",
  "redunt-core",
  "redunt-index",
+ "redunt-partition",
+ "redunt-projection",
+ "redunt-query",
  "redunt-storage",
  "redunt-tx",
  "rusqlite",
+ "serde_json",
  "tempfile",
 ]
 

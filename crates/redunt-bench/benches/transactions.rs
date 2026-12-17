@@ -37,6 +37,7 @@
 use std::path::Path;
 use std::thread;
 
+use redunt_bench::report::{batch_row, lat_row, print_report, rss_kib, Report};
 use redunt_bench::stats::{time_ns, Latency};
 use redunt_core::schema::ColumnId;
 use redunt_core::{RecordId, Value};
@@ -57,69 +58,6 @@ fn fields(age: i64) -> Vec<(ColumnId, Value)> {
         (ColumnId(2), Value::String("bench".into())),
         (ColumnId(3), Value::Int(age)),
     ]
-}
-
-/// One reported measurement.
-struct Row {
-    workload: &'static str,
-    engine: &'static str,
-    n: u64,
-    latency: Option<Latency>,
-    throughput: f64,
-    unit: &'static str,
-    notes: String,
-}
-
-/// Build a row from a per-operation latency sample set; `n` is the operation count.
-fn lat_row(
-    workload: &'static str,
-    engine: &'static str,
-    n: u64,
-    lat: Latency,
-    unit: &'static str,
-    notes: String,
-) -> Row {
-    let secs = lat.total_ns() / 1e9;
-    let throughput = if secs > 0.0 {
-        n as f64 / secs
-    } else {
-        f64::INFINITY
-    };
-    Row {
-        workload,
-        engine,
-        n,
-        latency: Some(lat),
-        throughput,
-        unit,
-        notes,
-    }
-}
-
-/// Build a row from a single timed batch of `n` operations (percentiles n/a).
-fn batch_row(
-    workload: &'static str,
-    engine: &'static str,
-    n: u64,
-    total_ns: u64,
-    unit: &'static str,
-    notes: String,
-) -> Row {
-    let secs = total_ns as f64 / 1e9;
-    let throughput = if secs > 0.0 {
-        n as f64 / secs
-    } else {
-        f64::INFINITY
-    };
-    Row {
-        workload,
-        engine,
-        n,
-        latency: None,
-        throughput,
-        unit,
-        notes,
-    }
 }
 
 /// Run `f` on `threads` OS threads and merge their per-operation nanosecond samples.
@@ -512,119 +450,6 @@ fn bench_recovery(rows: &mut Vec<Row>, root: &Path) {
     }
 }
 
-/// Best-effort host metadata captured at run time (never guessed).
-fn env_meta() -> String {
-    let read = |p: &str| std::fs::read_to_string(p).ok();
-    let hostname = read("/etc/hostname")
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|| "unknown".into());
-    let os = read("/etc/os-release")
-        .and_then(|s| {
-            s.lines().find(|l| l.starts_with("PRETTY_NAME=")).map(|l| {
-                l.trim_start_matches("PRETTY_NAME=")
-                    .trim_matches('"')
-                    .to_string()
-            })
-        })
-        .unwrap_or_else(|| "unknown".into());
-    let cpu = read("/proc/cpuinfo")
-        .and_then(|s| {
-            s.lines()
-                .find(|l| l.starts_with("model name"))
-                .and_then(|l| l.split(':').nth(1))
-                .map(|v| v.trim().to_string())
-        })
-        .unwrap_or_else(|| "unknown".into());
-    let cores = thread::available_parallelism()
-        .map(|c| c.get().to_string())
-        .unwrap_or_else(|_| "unknown".into());
-    format!(
-        "host={hostname}; os=\"{os}\"; cpu=\"{cpu}\"; logical_cores={cores}; arch={}",
-        std::env::consts::ARCH
-    )
-}
-
-/// Resident set size in KiB, from `/proc/self/status` (0 on non-Linux).
-fn rss_kib() -> u64 {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .find(|l| l.starts_with("VmRSS:"))
-                .and_then(|l| l.split_whitespace().nth(1))
-                .and_then(|v| v.parse().ok())
-        })
-        .unwrap_or(0)
-}
-
-fn fmt_us(ns: u64) -> String {
-    format!("{:.2}", ns as f64 / 1000.0)
-}
-
-fn fmt_num(v: f64) -> String {
-    if v.is_finite() {
-        format!("{v:.0}")
-    } else {
-        "inf".into()
-    }
-}
-
-fn print_report(rows: &[Row], rss_start_kib: u64, rss_end_kib: u64) {
-    println!();
-    println!("================================================================");
-    println!(" transactions — percentile pass (M3 Step 7)");
-    println!("================================================================");
-    println!("env-id            : (see environment.md; M3 run)");
-    println!(
-        "commit            : {}",
-        option_env!("REDUNT_COMMIT").unwrap_or("see commit hash of this run")
-    );
-    println!("host              : {}", env_meta());
-    println!(
-        "memory (VmRSS)    : start {} KiB -> end {} KiB (delta {} KiB)",
-        rss_start_kib,
-        rss_end_kib,
-        rss_end_kib as i64 - rss_start_kib as i64
-    );
-    println!(
-        "phase 0.2 baseline: redb insert_single p50 = {BASE_REDB_INSERT_P50_US} us, \
-         {BASE_REDB_INSERT_OPS_S} ops/s (env-phase0-2026-12-17-a)"
-    );
-    println!();
-    println!(
-        "{:<22} {:<7} {:>8} {:>10} {:>10} {:>10} {:>10} {:>13} {:<10} notes",
-        "workload", "engine", "n", "p50_us", "p90_us", "p95_us", "p99_us", "throughput", "unit"
-    );
-    println!("{}", "-".repeat(150));
-    for r in rows {
-        let (p50, p90, p95, p99) = match &r.latency {
-            Some(l) => (fmt_us(l.p50), fmt_us(l.p90), fmt_us(l.p95), fmt_us(l.p99)),
-            None => ("-".into(), "-".into(), "-".into(), "-".into()),
-        };
-        println!(
-            "{:<22} {:<7} {:>8} {:>10} {:>10} {:>10} {:>10} {:>13} {:<10} {}",
-            r.workload,
-            r.engine,
-            r.n,
-            p50,
-            p90,
-            p95,
-            p99,
-            fmt_num(r.throughput),
-            r.unit,
-            r.notes
-        );
-    }
-    println!("{}", "-".repeat(150));
-    println!(
-        "notes: 'memory' isolates ReduntDB's own cost (WAL sync + MVCC) and is NOT a durable engine."
-    );
-    println!(
-        "notes: percentiles are nearest-rank over raw per-operation samples (redunt_bench::stats)."
-    );
-    println!();
-}
-
 fn main() {
     let root = tempfile::tempdir().expect("tempdir for bench stores");
     let mut rows = Vec::new();
@@ -642,5 +467,23 @@ fn main() {
     bench_recovery(&mut rows, root.path());
 
     let rss_end = rss_kib();
-    print_report(&rows, rss_start, rss_end);
+    print_report(&Report {
+        title: "transactions — percentile pass (M3 Step 7)",
+        env_id: "(see environment.md; M3 run)",
+        extra: vec![(
+            "phase 0.2 baseline",
+            format!(
+                "redb insert_single p50 = {BASE_REDB_INSERT_P50_US} us, \
+                 {BASE_REDB_INSERT_OPS_S} ops/s (env-phase0-2026-12-17-a)"
+            ),
+        )],
+        tier: false,
+        rows: &rows,
+        rss_start_kib: rss_start,
+        rss_end_kib: rss_end,
+        footnotes: vec![
+            "'memory' isolates ReduntDB's own cost (WAL sync + MVCC) and is NOT a durable engine.",
+            "percentiles are nearest-rank over raw per-operation samples (redunt_bench::stats).",
+        ],
+    });
 }

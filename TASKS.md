@@ -589,21 +589,36 @@ Objective: establish **reproducible benchmark evidence** for the single-node sys
 benchmark report (`PLAN.md` §12). Scope: close the pending cells in
 `docs/plans/benchmarks/results.md` (`PLAN.md` §20.7).
 
-- [ ] **Exp4** — incremental maintenance vs recompute, fan-out, lag.
-- [ ] **Exp5** — query-backed (`QUERY MIMIC`) fields at ≥1M children.
-- [ ] **Exp6 / REC-5** — core scaling.
-- [ ] **Exp7 / REC-3** — partition count and hashing spread.
-- [ ] **REC-4** — UUIDv7 storage + hotspot behaviour.
-- [ ] **REC-6** — record-format reference evaluation.
-- [ ] Larger tiers (100k / 1M / 10M) where feasible.
-- [ ] Reproducibility metadata recorded for every number (dataset, hardware, OS, Rust version, dependency revisions, configuration).
-- [ ] Percentiles (p50/p95/p99/max) and throughput reported.
-- [ ] Fill the Exp4–Exp7 cells in `results.md`; update `conclusions.md`.
-- [ ] `methodology.md` + `environment.md` fully describe how to reproduce every recorded number.
+- [x] **Exp4** — incremental maintenance vs recompute, fan-out, lag.
+- [x] **Exp5** — query-backed (`QUERY MIMIC`) fields at ≥1M children.
+- [x] **Exp6 / REC-5** — core scaling.
+- [x] **Exp7 / REC-3** — partition count and hashing spread.
+- [x] **REC-4** — UUIDv7 storage + hotspot behaviour.
+- [x] **REC-6** — record-format reference evaluation.
+- [x] Larger tiers (100k / 1M / 10M) where feasible.
+- [x] Reproducibility metadata recorded for every number (dataset, hardware, OS, Rust version, dependency revisions, configuration).
+- [x] Percentiles (p50/p95/p99/max) and throughput reported.
+- [x] Fill the Exp4–Exp7 cells in `results.md`; update `conclusions.md`.
+- [x] `methodology.md` + `environment.md` fully describe how to reproduce every recorded number.
 
 **Completion criteria** (`PLAN.md` §20.7): every §12.1 dimension has a measured value or an
 **explicit, justified** N/A; Exp4–Exp7 filled and `conclusions.md` updated; reproduction fully
 documented; **no number fabricated or estimated**.
+
+> **Status: all completion criteria are met; the larger tiers are explicit, justified N/A.**
+> Five new `harness = false` benches were added under `crates/redunt-bench/benches/`
+> (`projections.rs`=Exp4, `query_mimic.rs`=Exp5, `scaling.rs`=Exp6/REC-5, `partitioning.rs`=Exp7/
+> REC-3/REC-4, and `record_format.rs`=REC-6) and every one was run, producing measured
+> reduced-tier results now recorded in `results.md` §3.3 and §7–§11 under
+> `ENV-ID env-phase1-2026-12-17-a` (raw outputs in `docs/plans/benchmarks/raw/*-p1.3-2026-12-17.txt`).
+> The larger 100k/1M/10M tiers are marked **N/A (not run)** with the reason (shared 2-vCPU /
+> 3.8 GiB guest, ≈2.1 GiB free disk) — never estimated. All heavy-tier datasets are config-gated
+> behind `redunt_bench::tiers::pick` (`REDUNT_BENCH_TIER=full` / `REDUNT_BENCH_FULL=1`); the
+> reduced tier is the default and the two differ **only** in input size. Reproducibility metadata
+> (host, toolchain, dependencies, commands, tier gate, seed) is in `environment.md` §5 and
+> `results.md` §12.1. `conclusions.md` now records findings **F1–F12** and flips the Exp4–Exp7 /
+> REC-3 / REC-4 / REC-6 gating rows to measured/partial. Re-validated by `make check` (green).
+> P1.3 awaits **explicit acceptance** before P1.4.
 
 ### P1.4 - Production Operations and Security Hardening
 

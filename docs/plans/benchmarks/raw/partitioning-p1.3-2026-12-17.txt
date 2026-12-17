@@ -1,0 +1,23 @@
+[1m[92m    Finished[0m `bench` profile [optimized] target(s) in 0.05s
+[1m[92m     Running[0m benches/partitioning.rs (target/release/deps/partitioning-457f994dda5115db)
+
+================================================================
+ partitioning & rebalance movement — percentile pass (Exp.7 / REC-4)
+================================================================
+env-id            : (see environment.md; Exp.7 run)
+commit            : see commit hash of this run
+tier              : reduced (REDUNT_BENCH_TIER=full / REDUNT_BENCH_FULL=1 enables heavy)
+host              : host=all-in-one-16-vci-djj8j; os="Ubuntu 24.04.5 LTS"; cpu="Intel(R) Xeon(R) Platinum 8457C"; logical_cores=2; arch=x86_64
+memory (VmRSS)    : start 1280 KiB -> end 11936 KiB (delta 10656 KiB)
+
+workload               engine         n     p50_us     p90_us     p95_us     p99_us    throughput unit       notes
+------------------------------------------------------------------------------------------------------------------------------------------------------
+node_add               rendezvous     4096          -          -          -          -       1965411 vps/s      add one node to 8: 462 of 4096 VPs move (0.1128 of the space); rendezvous moves ~1/(N+1)
+node_remove            rendezvous     4096          -          -          -          -       2168790 vps/s      remove one node from 9: 462 of 4096 VPs move (0.1128); only the departing node's ~1/N must move
+vs_modulo              modulo      4096          -          -          -          -     149423610 vps/s      hash%N -> hash%(N+1) moves 3643 of 4096 VPs (0.8894); the near-total remap rendezvous avoids (modulo is disallowed, ADR-007 §4)
+hash_spread            fnv1a+mix   100000       0.04       0.04       0.04       0.05      23549664 keys/s     route 100000 string keys over 4096 VPs: 4096 non-empty VPs, max 49 vs mean 24.4 (2.01x)
+uuidv7_spread          fnv1a+mix   100000       0.06       0.06       0.06       0.06      17471311 keys/s     route 100000 UUIDv7 ids over 4096 VPs: 4096 non-empty VPs, max 42 vs mean 24.4 (1.72x)
+------------------------------------------------------------------------------------------------------------------------------------------------------
+notes: movement is quantised to whole virtual partitions (the migration unit); the simulator does no IO.
+notes: percentiles are nearest-rank over raw per-operation samples (redunt_bench::stats).
+

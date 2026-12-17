@@ -95,8 +95,7 @@ impl Cluster {
     /// The node that owns `table`'s partition — the end-to-end route
     /// `table -> VP -> owner`.
     pub fn owner_of(&self, table: &str) -> NodeId {
-        self.router
-            .owner_of_key(&PartitionKey::from_str_key(table))
+        self.router.owner_of_key(&PartitionKey::from_str_key(table))
     }
 
     /// Whether `node` is this node.

@@ -589,7 +589,10 @@ mod tests {
             Some("127.0.0.1:9101".parse().unwrap())
         );
         assert_eq!(cfg.cluster.peers.len(), 2);
-        assert_eq!(cfg.cluster.peers[0], (NodeId::new(2), "127.0.0.1:9102".parse().unwrap()));
+        assert_eq!(
+            cfg.cluster.peers[0],
+            (NodeId::new(2), "127.0.0.1:9102".parse().unwrap())
+        );
         assert_eq!(cfg.cluster.replication_factor, 2);
     }
 
@@ -597,13 +600,19 @@ mod tests {
     fn peers_env_is_parsed() {
         let peers = parse_peers("2@127.0.0.1:9102, 3@127.0.0.1:9103").unwrap();
         assert_eq!(peers.len(), 2);
-        assert_eq!(peers[1], (NodeId::new(3), "127.0.0.1:9103".parse().unwrap()));
+        assert_eq!(
+            peers[1],
+            (NodeId::new(3), "127.0.0.1:9103".parse().unwrap())
+        );
         // Empty / whitespace-only is no peers, not an error.
         assert!(parse_peers("").unwrap().is_empty());
         assert!(parse_peers("  ").unwrap().is_empty());
         // A malformed entry is rejected rather than silently ignored.
         assert!(matches!(parse_peers("nonsense"), Err(ConfigError::Peer(_))));
-        assert!(matches!(parse_peers("2@not-an-addr"), Err(ConfigError::Peer(_))));
+        assert!(matches!(
+            parse_peers("2@not-an-addr"),
+            Err(ConfigError::Peer(_))
+        ));
     }
 
     #[test]
@@ -612,19 +621,13 @@ mod tests {
         let mut cfg = ServerConfig::new(bind, "d".into(), 1, 8).unwrap();
         cfg.cluster.node_id = NodeId::new(1);
         cfg.cluster.peers = vec![(NodeId::new(1), "127.0.0.1:9101".parse().unwrap())];
-        assert!(matches!(
-            cfg.validate(),
-            Err(ConfigError::PeerIsSelf(1))
-        ));
+        assert!(matches!(cfg.validate(), Err(ConfigError::PeerIsSelf(1))));
 
         cfg.cluster.peers = vec![
             (NodeId::new(2), "127.0.0.1:9102".parse().unwrap()),
             (NodeId::new(2), "127.0.0.1:9103".parse().unwrap()),
         ];
-        assert!(matches!(
-            cfg.validate(),
-            Err(ConfigError::DuplicatePeer(2))
-        ));
+        assert!(matches!(cfg.validate(), Err(ConfigError::DuplicatePeer(2))));
 
         cfg.cluster.peers.clear();
         cfg.cluster.replication_factor = 0;

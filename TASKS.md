@@ -650,7 +650,7 @@ Objective: implement **actual** multi-node execution by wiring partitioning, the
 plane, and real replication into the server's request path (`PLAN.md` §20.9).
 
 - [x] **Node transport** (multi-node messaging). **(P1.5a)** — a new `redunt-server/src/node.rs` module: a synchronous, node-to-node RPC (`NodeRequest`/`NodeReply`) framed with the same `len || crc32 || body` header as the client wire (reusing `protocol`'s framing helpers, so there is one framing implementation). A `NodeListener` serves each peer connection on a dedicated thread (the peer set is the bounded cluster membership), and a `NodeClient` reuses one connection per peer. Consistent with ADR-008 the transport is synchronous (no async runtime). `Forward` carries an **opaque** payload, so the transport is independent of the client message set. Covered by `node.rs` unit tests (frame round-trip, wrong-side rejection, real-socket ping/forward) and `tests/node_transport.rs` (concurrent clients + a 200 KiB payload spanning many reads).
-- [ ] **VP-based cross-node routing** in the server request path.
+- [x] **VP-based cross-node routing** in the server request path. **(P1.5b)** — a new `redunt-server/src/cluster.rs` wires the M7 routing substrate (`redunt_partition`) into the running server: a per-table request's **table name is the partition key**, mapped to a fixed virtual partition (`hash % vp_count`, never `% node_count`) whose owner is chosen by rendezvous placement over the member set `{self} ∪ peers`. When the owner is the local node the request is served on the shard fast path (`Shards::execute`); when it is a peer the request is forwarded over the node transport and the peer's reply is returned unchanged. Forwarding is **loop-free**: the peer executes a forwarded request **locally** (it never re-routes it), so a request hops at most once. `ClusterConfig` (in `config.rs`) carries `node_id`/`node_bind`/`peers`/`replication_factor` with file (`node_id`/`node_bind`/`peers`/`replication_factor`) and env (`REDUNT_NODE_ID`/`REDUNT_NODE_BIND`/`REDUNT_PEERS`/`REDUNT_REPLICATION_FACTOR`) layers and validation (rejecting a zero RF, a self-peer, and duplicate peer ids). The default is a **single-node cluster** (no peers, no node listener), so every existing caller is unchanged. Covered by `cluster.rs` unit tests (single-node ownership; owners match an independent key → VP → owner computation; a forward to an unconfigured peer is a typed error), `runtime.rs` tests, and `tests/cluster_routing.rs` (two real servers on loopback; a request for a peer-owned table is forwarded and answered, and routing really splits the tables across the two nodes).
 - [ ] **Control plane drives live placement and rebalancing** from the immutable map snapshot.
 - [ ] **Replication via an established consensus library** (OpenRaft or `etcd-io/raft`, verified in the Experiment 8 spike), replacing the M8 simulator:
   - [ ] per-partition Raft groups;
@@ -662,9 +662,9 @@ plane, and real replication into the server's request path (`PLAN.md` §20.9).
 - [ ] Colocated single-partition writes remain the fast path.
 - [ ] **No custom Raft** (`replication.md` §10); **no distributed transactions** (still deferred, ADR-005).
 
-**Status.** P1.5 is **in progress**; sub-phase **P1.5a (node transport)** is implemented and
-re-validated by `make check` (green). P1.5b (VP-based cross-node routing in the request path),
-P1.5c (control plane drives live placement), and P1.5d (replication via an established consensus
+**Status.** P1.5 is **in progress**; sub-phases **P1.5a (node transport)** and **P1.5b (VP-based
+cross-node routing in the request path)** are implemented and re-validated by `make check` (green).
+P1.5c (control plane drives live placement) and P1.5d (replication via an established consensus
 library) remain.
 
 **Completion criteria** (`PLAN.md` §20.9; WS7 + WS8 + WS9 acceptance met in the **running**

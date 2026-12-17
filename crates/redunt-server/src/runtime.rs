@@ -27,7 +27,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{sync_channel, SyncSender};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
@@ -36,7 +36,7 @@ use redunt_tx::RecoveryReport;
 use tracing::{debug, info, warn};
 
 use crate::auth::AuthConfig;
-use crate::cluster::Cluster;
+use crate::cluster::{decode_forwarded_request, Cluster};
 use crate::config::ServerConfig;
 use crate::node::{NodeHandler, NodeListener, NodeReply, NodeRequest};
 use crate::observability::Observability;
@@ -148,10 +148,6 @@ struct Runtime {
     shards: Arc<Shards>,
     /// This node's routing view: VP-based owner lookup + peer forwarding.
     cluster: Cluster,
-    /// The bound node-transport address, set once the listener is up (empty for a
-    /// single-node process). Interior-mutable so it can be set after the runtime
-    /// is shared with the listener thread.
-    node_addr: OnceLock<SocketAddr>,
     /// The data directory (used for the readiness writability check).
     data_dir: PathBuf,
     /// Process metrics + health (WS10/M10).
@@ -198,7 +194,6 @@ impl Runtime {
         let runtime = Arc::new(Runtime {
             shards: Arc::new(shards),
             cluster,
-            node_addr: OnceLock::new(),
             data_dir: config.data_dir.clone(),
             observability,
             auth: config.auth.clone(),
@@ -211,7 +206,6 @@ impl Runtime {
             let handler = node_handler(config.cluster.node_id, Arc::clone(&runtime.shards));
             let listener = NodeListener::bind(config.cluster.node_id, addr, handler)?;
             let bound = listener.local_addr()?;
-            let _ = runtime.node_addr.set(bound);
             thread::Builder::new()
                 .name(format!("redunt-node-{}", config.cluster.node_id.get()))
                 .spawn(move || {
@@ -227,16 +221,6 @@ impl Runtime {
         }
 
         Ok(runtime)
-    }
-
-    /// The bound node-transport address, or `None` for a single-node process.
-    fn node_addr(&self) -> Option<SocketAddr> {
-        self.node_addr.get().copied()
-    }
-
-    /// This node's identity.
-    fn node_id(&self) -> NodeId {
-        self.cluster.node_id()
     }
 
     /// Answer one request. Runtime-wide and operational requests are served
@@ -296,10 +280,11 @@ impl Runtime {
         resp
     }
 
-    /// Route a per-table request to the shard that owns its table.
+    /// Route a per-table request: to this node's own shards when this node owns
+    /// the table's partition, or forwarded to the peer that owns it (P1.5b).
     fn route(&self, req: Request) -> Response {
-        let index = match route_table(&req) {
-            Some(name) => shard_for(name, self.shard_count),
+        let name = match route_table(&req) {
+            Some(name) => name,
             None => {
                 return Response::Error {
                     code: ErrorCode::BadRequest as u16,
@@ -307,30 +292,21 @@ impl Runtime {
                 };
             }
         };
-        self.send_to_shard(index, req)
-    }
-
-    /// Send `req` to shard `index` and block for its reply.
-    fn send_to_shard(&self, index: usize, req: Request) -> Response {
-        let (tx, rx) = sync_channel::<Response>(1);
-        if self.shards[index].send((req, tx)).is_err() {
-            return Response::Error {
-                code: ErrorCode::Internal as u16,
-                message: "shard thread has stopped".into(),
-            };
+        let owner = self.cluster.owner_of(name);
+        if self.cluster.is_self(owner) {
+            // Local fast path: execute on the owning shard.
+            self.shards.execute(req)
+        } else {
+            // The peer executes this request locally and returns its reply.
+            self.cluster.forward(owner, req)
         }
-        rx.recv().unwrap_or(Response::Error {
-            code: ErrorCode::Internal as u16,
-            message: "shard dropped the reply".into(),
-        })
     }
 
     /// The union of every shard's table names (sorted, deduplicated).
     fn list_tables(&self) -> Vec<String> {
         let mut names = Vec::new();
-        for index in 0..self.shards.len() {
-            if let Response::Tables(mut shard_names) =
-                self.send_to_shard(index, Request::ListTables)
+        for index in 0..self.shards.count() {
+            if let Response::Tables(mut shard_names) = self.shards.send(index, Request::ListTables)
             {
                 names.append(&mut shard_names);
             }
@@ -344,7 +320,7 @@ impl Runtime {
     fn health(&self) -> HealthInfo {
         HealthInfo {
             status: "ok".into(),
-            shards: self.shard_count,
+            shards: self.shards.count(),
             uptime_ms: self.start.elapsed().as_millis() as u64,
             commits: self.observability.commits(),
         }
@@ -356,7 +332,7 @@ impl Runtime {
     fn readiness(&self) -> bool {
         let (writable, detail) = self.data_dir_status();
         self.observability
-            .readiness(self.shard_count, writable, &detail)
+            .readiness(self.shards.count(), writable, &detail)
             .is_ready()
     }
 
@@ -380,11 +356,11 @@ impl Runtime {
     /// output reflects the runtime's real routing, not an assumption.
     fn placement(&self) -> String {
         use std::fmt::Write as _;
-        let mut out = format!("shards: {}\n", self.shard_count);
+        let mut out = format!("shards: {}\n", self.shards.count());
         let mut names = self.list_tables();
         names.sort();
         for name in names {
-            let index = shard_for(&name, self.shard_count);
+            let index = shard_for(&name, self.shards.count());
             let _ = writeln!(out, "table {name} -> shard {index}");
         }
         out
@@ -394,9 +370,9 @@ impl Runtime {
     /// each shard actually hosts.
     fn list_projections(&self) -> Vec<WireProjection> {
         let mut projections = Vec::new();
-        for index in 0..self.shards.len() {
+        for index in 0..self.shards.count() {
             if let Response::Projections(mut hosted) =
-                self.send_to_shard(index, Request::ListProjections)
+                self.shards.send(index, Request::ListProjections)
             {
                 projections.append(&mut hosted);
             }
@@ -423,8 +399,8 @@ impl Runtime {
     /// Drop `name` from whichever shard hosts it, reporting whether it existed.
     fn drop_projection(&self, name: &str) -> bool {
         let mut dropped = false;
-        for index in 0..self.shards.len() {
-            if let Response::ProjectionDropped { dropped: d } = self.send_to_shard(
+        for index in 0..self.shards.count() {
+            if let Response::ProjectionDropped { dropped: d } = self.shards.send(
                 index,
                 Request::DropProjection {
                     name: name.to_string(),
@@ -477,6 +453,33 @@ fn is_write(req: &Request) -> bool {
             | Request::CreateProjection { .. }
             | Request::DropProjection { .. }
     )
+}
+
+/// The node-transport request handler: answers pings and executes forwarded
+/// requests **locally** on this node's shards.
+///
+/// A forwarded request is decoded from the wire and run through
+/// [`Shards::execute`], which routes by table to the local owner shard. It is
+/// deliberately not re-routed through [`Runtime::route`]: a forward targets the
+/// node the sender already selected, so executing locally keeps forwarding
+/// loop-free (a request hops at most once). A malformed payload yields a typed
+/// error reply, never a panic.
+fn node_handler(node: NodeId, shards: Arc<Shards>) -> NodeHandler {
+    Arc::new(move |request| match request {
+        NodeRequest::Ping { .. } => NodeReply::Pong { node },
+        NodeRequest::Forward { payload } => {
+            let response = match decode_forwarded_request(&payload) {
+                Ok(req) => shards.execute(req),
+                Err(err) => Response::Error {
+                    code: ErrorCode::BadRequest as u16,
+                    message: format!("malformed forwarded request: {err}"),
+                },
+            };
+            NodeReply::Forwarded {
+                payload: encode_response(&response),
+            }
+        }
+    })
 }
 
 /// Perform the challenge-response handshake when the runtime requires
@@ -607,7 +610,7 @@ impl Server {
         // Resolve TLS before we advertise a port: a bad certificate or key
         // should fail startup loudly rather than accept connections in the clear.
         let tls = config.tls.server_config()?;
-        let runtime = Arc::new(Runtime::boot(config)?);
+        let runtime = Runtime::boot(config)?;
         let metrics = runtime
             .observability
             .register_connection_pool(config.max_connections);
@@ -675,7 +678,7 @@ mod tests {
     use redunt_core::schema::ColumnId;
     use redunt_core::{RecordId, Value};
 
-    fn runtime(dir: &std::path::Path, shards: usize) -> Runtime {
+    fn runtime(dir: &std::path::Path, shards: usize) -> Arc<Runtime> {
         let cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap(), dir.to_path_buf(), shards, 8)
             .unwrap();
         Runtime::boot(&cfg).unwrap()

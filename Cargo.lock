@@ -848,9 +848,16 @@ dependencies = [
 name = "redunt-server"
 version = "0.0.0"
 dependencies = [
+ "crc32fast",
  "redunt-core",
  "redunt-index",
+ "redunt-query",
  "redunt-storage",
+ "redunt-tx",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]

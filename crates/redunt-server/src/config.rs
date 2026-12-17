@@ -1,0 +1,146 @@
+//! Server configuration (WS6/M6).
+//!
+//! Phase 0 keeps configuration to environment variables plus defaults — no config
+//! file format is fixed yet (`phase-1-roadmap.md` WS10 owns structured config).
+//! Every knob has a safe default so `make dev` needs no environment at all.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use redunt_query::QueryLimits;
+
+/// Runtime and wire configuration for one single-node `redunt-server` process.
+#[derive(Clone, Debug)]
+pub struct ServerConfig {
+    /// Address the wire listener binds (`DEV_BIND`, default `127.0.0.1:7878`).
+    pub bind: SocketAddr,
+    /// Data directory (`DEV_DIR`, default `.redunt-dev`). One redb file per shard.
+    pub data_dir: PathBuf,
+    /// Number of shards (`REDUNT_SHARDS`, default = available parallelism, capped).
+    pub shards: usize,
+    /// Bounded per-shard inbox depth (`REDUNT_QUEUE_DEPTH`, default 1024). This is
+    /// the backpressure seam of ADR-008: a full inbox blocks the producer.
+    pub queue_depth: usize,
+    /// Per-query resource ceilings handed to the query executor.
+    pub limits: QueryLimits,
+}
+
+/// The default wire port.
+pub const DEFAULT_PORT: u16 = 7878;
+/// Default per-shard inbox depth.
+pub const DEFAULT_QUEUE_DEPTH: usize = 1024;
+
+impl ServerConfig {
+    /// Build a config from the environment, filling gaps with defaults.
+    ///
+    /// Recognised variables: `DEV_BIND` (a full `host:port`, wins over `DEV_PORT`),
+    /// `DEV_PORT` (a bare port, as `make dev` exports it), `DEV_DIR`,
+    /// `REDUNT_SHARDS`, `REDUNT_QUEUE_DEPTH`.
+    pub fn from_env() -> Result<Self, ConfigError> {
+        let bind = match std::env::var("DEV_BIND") {
+            Ok(raw) => raw.parse().map_err(|_| ConfigError::Bind(raw))?,
+            Err(_) => {
+                let port = match std::env::var("DEV_PORT") {
+                    Ok(raw) => raw.parse().map_err(|_| ConfigError::Bind(raw))?,
+                    Err(_) => DEFAULT_PORT,
+                };
+                SocketAddr::from(([127, 0, 0, 1], port))
+            }
+        };
+        let data_dir = std::env::var("DEV_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from(".redunt-dev"));
+        let shards = match std::env::var("REDUNT_SHARDS") {
+            Ok(raw) => raw.parse().map_err(|_| ConfigError::Shards(raw))?,
+            Err(_) => default_shard_count(),
+        };
+        let queue_depth = match std::env::var("REDUNT_QUEUE_DEPTH") {
+            Ok(raw) => raw.parse().map_err(|_| ConfigError::QueueDepth(raw))?,
+            Err(_) => DEFAULT_QUEUE_DEPTH,
+        };
+        Self::new(bind, data_dir, shards, queue_depth)
+    }
+
+    /// Construct and validate a config.
+    pub fn new(
+        bind: SocketAddr,
+        data_dir: PathBuf,
+        shards: usize,
+        queue_depth: usize,
+    ) -> Result<Self, ConfigError> {
+        if shards == 0 {
+            return Err(ConfigError::ZeroShards);
+        }
+        if queue_depth == 0 {
+            return Err(ConfigError::ZeroQueueDepth);
+        }
+        Ok(ServerConfig {
+            bind,
+            data_dir,
+            shards,
+            queue_depth,
+            limits: QueryLimits::default(),
+        })
+    }
+}
+
+/// A configuration error.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    /// `DEV_BIND` was not a valid socket address.
+    #[error("invalid DEV_BIND: {0}")]
+    Bind(String),
+    /// `REDUNT_SHARDS` was not a positive integer.
+    #[error("invalid REDUNT_SHARDS: {0}")]
+    Shards(String),
+    /// `REDUNT_QUEUE_DEPTH` was not a positive integer.
+    #[error("invalid REDUNT_QUEUE_DEPTH: {0}")]
+    QueueDepth(String),
+    /// A shard count of zero is meaningless.
+    #[error("shard count must be >= 1")]
+    ZeroShards,
+    /// A queue depth of zero would deadlock every producer.
+    #[error("queue depth must be >= 1")]
+    ZeroQueueDepth,
+}
+
+/// One shard per available core, capped so a tiny container does not spawn dozens
+/// of idle threads.
+fn default_shard_count() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, 16)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_zero_shards_and_queue() {
+        let bind: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        assert!(matches!(
+            ServerConfig::new(bind, "d".into(), 0, 10),
+            Err(ConfigError::ZeroShards)
+        ));
+        assert!(matches!(
+            ServerConfig::new(bind, "d".into(), 2, 0),
+            Err(ConfigError::ZeroQueueDepth)
+        ));
+    }
+
+    #[test]
+    fn valid_config_roundtrips() {
+        let bind: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let cfg = ServerConfig::new(bind, "data".into(), 3, 16).unwrap();
+        assert_eq!(cfg.shards, 3);
+        assert_eq!(cfg.queue_depth, 16);
+        assert_eq!(cfg.limits, QueryLimits::default());
+    }
+
+    #[test]
+    fn default_shard_count_is_at_least_one() {
+        assert!(default_shard_count() >= 1);
+    }
+}

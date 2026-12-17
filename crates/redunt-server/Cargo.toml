@@ -4,9 +4,18 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "ReduntDB Phase 0 development harness: the long-lived process `make dev` starts and `make kill` stops. Not a production server (no wire protocol yet)."
+description = "ReduntDB single-node database process (WS6/M6): shard-per-core runtime + a minimal length-prefixed wire protocol over the M1–M5 subsystems."
 
 [dependencies]
 redunt-core = { path = "../redunt-core" }
 redunt-storage = { path = "../redunt-storage" }
 redunt-index = { path = "../redunt-index" }
+redunt-tx = { path = "../redunt-tx" }
+redunt-query = { path = "../redunt-query" }
+crc32fast.workspace = true
+thiserror.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

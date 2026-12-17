@@ -4,10 +4,10 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · `[!]` blocked.
 Scope note: the earlier "documentation first" directive is **superseded**. Documentation is
 complete; a Phase 0 **execution** directive authorized the Rust prototypes, which have now
 started — M1 (record storage), M2 (indexing), **M3 (single-node transactions + crash
-recovery)**, **M4 (physical projection engine — M4.1–M4.5)**, and **M5 (query execution +
-query-backed `QUERY MIMIC` fields)** are implemented; M3 is measured. Later milestones
-(concurrency runtime, partitioning, replication, cluster management, operability) are still
-not started.
+recovery)**, **M4 (physical projection engine — M4.1–M4.5)**, **M5 (query execution +
+query-backed `QUERY MIMIC` fields)**, and **M6 (single-node database process + wire protocol +
+shard-per-core runtime)** are implemented; M3 is measured. Later milestones (partitioning,
+replication, cluster management, operability) are still not started.
 
 A 2026-12-17 **competitive-research re-validation** (delivered as
 `docs/plans/reports/phase0-competitive-reassessment.md` and
@@ -95,7 +95,7 @@ Cross-system synthesis:
 - [x] `docs/plans/benchmarks/results.md` (Exp1 storage + codec, Exp2 indexing, **Exp3 transactions/WAL** measured — §3–§6; Exp4–Exp7 pending)
 - [x] `docs/plans/benchmarks/conclusions.md` (findings F1–F7 + limitations recorded; remaining questions pending)
 
-## F. Prototype implementation (Deliverable C — code portion) — IN PROGRESS (M1 + M2 + Phase 0.2 + M3 + M4 + M5 done)
+## F. Prototype implementation (Deliverable C — code portion) — IN PROGRESS (M1 + M2 + Phase 0.2 + M3 + M4 + M5 + M6 done)
 
 - [x] Scaffold Rust workspace (`Cargo.toml`, `Cargo.lock`, `crates/`, `rust-toolchain.toml`)
 - [x] `Makefile` with `dev`, `kill`, `check`, `test`, `bench`, `clean` (active; no docs-stage no-ops)
@@ -104,7 +104,7 @@ Cross-system synthesis:
 - [x] `redunt-index` (canonical order-preserving `IndexKey`, ordered + hash indexes)
 - [x] `redunt-tx` (WAL + MVCC record versions + OCC transactions) — **M3**
 - [x] `redunt-projection` (durable catalog, declarative definitions, snapshot backfill, incremental maintenance, incremental aggregates) — **M4**
-- [x] `redunt-server` (binary; Phase 0 dev harness behind `make dev`; no wire protocol yet)
+- [x] `redunt-server` (library + binary; **M6** wire protocol + shard-per-core runtime behind `make dev`)
 - [x] `benches/` (Criterion) — `record_codec`, `index_lookup`, `storage_compare` (vs in-memory, redb, Fjall, SQLite), `transactions` (M3)
 - [x] `make check` green end-to-end (fmt + clippy `-D warnings` + build + tests)
 
@@ -222,12 +222,46 @@ Delivered in the new `redunt-query` crate (`crates/redunt-query`); the **flat pi
 - [ ] **Deferred (out of scope for M5):** SQL surface/parser; JOIN execution (QE-1 — expressed as
   query-backed fields); distributed/shard-parallel query; Exp5 at ≥1M children (benchmark pending).
 
+### F.5 M6 — single-node database process + wire protocol (`redunt-server`)
+
+Delivered in `crates/redunt-server` as a **library + binary**, composing the M1–M5 subsystems
+behind a wire protocol and a shard-per-core runtime (`phase-1-roadmap.md` WS6, ADR-008).
+
+- [x] **Wire protocol** (`src/protocol.rs`): dependency-free, length-prefixed, CRC32-checked,
+  versioned frames over `TcpStream`; request/response kinds for Ping, Health, CreateTable,
+  ListTables, Insert, Get, Update, Delete, Query; a `Value` codec reusing the record-format tags
+  so the system has one integer encoding. Rejects oversized lengths, CRC mismatches, unknown
+  versions/kinds, and truncation; both endpoints roundtrip every message.
+- [x] **Configuration** (`src/config.rs`): `ServerConfig` from `DEV_BIND`/`DEV_PORT`/`DEV_DIR`/
+  `REDUNT_SHARDS`/`REDUNT_QUEUE_DEPTH` with validated defaults (shard count = available
+  parallelism, capped), honouring the `make dev` environment.
+- [x] **Shard-per-core runtime** (`src/shard.rs`, `src/runtime.rs`): each shard owns its own
+  `Arc<RedbStore>` and one `TransactionManager` per hosted table; a table is a pure function of
+  its name (`fnv1a_64` id → `% shard_count`), so routing and identity survive restarts with no
+  shared counter. Requests are routed to the owner shard over a **bounded** channel and answered
+  synchronously — no async task per storage op. Ping/Health/ListTables are answered by the
+  runtime (aggregated across shards).
+- [x] **Table catalog** (`src/shard.rs`): table registrations persist to `KS_CATALOG` and are
+  replayed on startup, reopening each table's WAL.
+- [x] **Testable server** (`src/runtime.rs` `Server`): `bind`/`local_addr`/`run` split so a test
+  can learn the bound port; `serve` is the binary entry point.
+- [x] Tests: 15 unit (protocol round-trips + corrupt/oversized/EOF rejection, config validation,
+  shard create/insert/get, runtime routing/aggregation) + 2 **wire integration tests**
+  (`tests/wire.rs`) driving a real socket end-to-end (create/insert/get/update/delete/query/
+  list/health, cross-connection visibility, typed unknown-table error).
+- [x] `make dev` / `make kill` / `make check` green; the process binds the port and serves.
+- [ ] **Deferred (out of scope for M6, honesty boundary):** index DDL and projection DDL over the
+  wire (needs a commit-time index-maintenance hook in the M3 manager — the next increment), so a
+  table plans against an empty index set (a correct full scan); no authentication/TLS; no
+  connection pooling (one thread per connection); distributed routing/replication (M7–M10).
+
 Then the later milestones:
 
 - [x] `redunt-tx`: WAL + transactions (snapshot isolation) — **M3**
 - [x] `redunt-projection` (durable catalog, declarations, backfill, incremental maintenance) — **M4**
 - [x] `redunt-query` (filter + sort + aggregate + query-backed field execution) — **M5**
   (query-backed `QUERY MIMIC` fields implemented, not deferred — see F.4)
+- [x] `redunt-server` (single-node process: wire protocol + shard-per-core runtime) — **M6**
 - [ ] `redunt-partition` (virtual partitions, placement, epochs) — M7
 - [ ] Replication feasibility using an established Raft library — M8
 

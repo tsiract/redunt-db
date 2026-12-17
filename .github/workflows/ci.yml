@@ -1,8 +1,11 @@
 name: CI
 
 # Always run on every pull request (opened, synchronize, reopened, or any other
-# pull_request activity). `make check` is the single CI gate: fmt-check +
-# clippy (-D warnings) + build + tests (see Makefile and PLAN.md §16).
+# pull_request activity). `make check` is the single, deterministic gate: it runs
+# scripts/quality-gate.sh — pinned toolchain + locked dependency graph, fmt-check,
+# clippy (-D warnings), rustdoc (-D warnings), build, tests, and duplicate-code
+# detection (jscpd). CI runs the exact same command developers run locally, so
+# the two cannot drift (see Makefile and PLAN.md §16).
 on:
   pull_request:
   # Allow a manual run from the Actions tab as well.
@@ -29,7 +32,7 @@ jobs:
 
       - name: Install Rust toolchain
         # Pinned to the same channel as rust-toolchain.toml (1.92.0) with the
-        # rustfmt + clippy components `make check` requires.
+        # rustfmt + clippy components the gate requires.
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.92.0"
@@ -46,18 +49,11 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      - name: Format check
-        run: cargo fmt --all -- --check
+      - name: Install duplicate-code detector (jscpd)
+        # Version-pinned so the duplicate check is reproducible.
+        run: npm install -g jscpd@4.3.0
 
-      - name: Clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
-
-      - name: Build
-        run: cargo build --workspace --all-features
-
-      - name: Test
-        run: cargo test --all-features
-
-      # The same gate CI must honour locally, run as one command for parity.
-      - name: make check
+      # The single deterministic gate. Everything (determinism, fmt, clippy,
+      # rustdoc, build, test, duplicates) runs inside scripts/quality-gate.sh.
+      - name: Quality gate
         run: make check

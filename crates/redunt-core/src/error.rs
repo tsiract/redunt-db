@@ -1,7 +1,7 @@
 //! Structured error type for the core crate.
 //!
 //! Production paths never `unwrap()`/`expect()` (dev standards, `PLAN.md` §16);
-//! every fallible operation returns [`Result`] with a typed [`Error`].
+//! every fallible operation returns [`Result`] with a typed [`enum@Error`].
 
 use thiserror::Error;
 

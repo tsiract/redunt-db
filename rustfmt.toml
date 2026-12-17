@@ -1,0 +1,3 @@
+# Canonical, deterministic formatting. Pinned so `cargo fmt --check` yields the
+# same result everywhere; the edition matches the workspace (`edition = "2021"`).
+edition = "2021"

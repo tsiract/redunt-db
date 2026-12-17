@@ -19,7 +19,8 @@
 //!    rows are buffered and sorted by `(sort keys, id)` before the keyset bound is
 //!    applied — the "non-index-ordered sort still needs a buffer" case
 //!    (`query-execution.md` QE-3). Memory is bounded by the scan ceiling
-//!    ([`QueryLimits::max_rows_scanned`]); the executor never silently returns a
+//!    ([`QueryLimits::max_rows_scanned`](crate::QueryLimits::max_rows_scanned));
+//!    the executor never silently returns a
 //!    wrongly ordered page.
 //!
 //! In both modes every scan walks in fixed-size batches (the [`RowReader`] cursor

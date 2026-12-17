@@ -6,7 +6,7 @@
 //!   renders the **Prometheus text exposition format** for scraping. All metric
 //!   values are plain atomics (ADR-008: shard-per-core, shared-nothing), so
 //!   emission is allocation-free on the hot path.
-//! - [`health`] — a [`HealthReport`](health::HealthReport) evaluated from **real**
+//! - [`health`] — a [`HealthReport`] evaluated from **real**
 //!   process checks (never asserted), with a derived readiness status.
 //! - [`backup`] — a real, streaming, CRC-checked **backup/restore** container over
 //!   a data directory, verified by tests.

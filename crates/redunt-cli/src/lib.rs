@@ -8,7 +8,7 @@
 //!   inspection views (`placement`, `proj-lag`, `tables`). Every value printed
 //!   is the server's real response; the CLI never fabricates state.
 //! - **Run local backup/restore** over a data directory using
-//!   [`redunt_ops`](redunt_ops) (a streaming, CRC-checked container), so an
+//!   [`redunt_ops`] (a streaming, CRC-checked container), so an
 //!   operator can snapshot or restore a stopped instance.
 //!
 //! The server address resolves from `--addr host:port`, else from the same

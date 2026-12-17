@@ -4,8 +4,12 @@
 #   make dev    start the development process (MUST call `make kill` first)
 #   make kill   terminate processes started by development commands (PID-scoped,
 #               never pattern-matches process names, so unrelated processes are safe)
-#   make check  formatting + linting + compilation + tests (the single CI gate)
-# Plus useful extras: test, bench, clean, fmt, clippy, build.
+#   make check  the deterministic quality gate (the single CI gate): pinned
+#               toolchain + locked dependency graph, formatting, clippy
+#               (-D warnings), rustdoc (-D warnings), build, tests, and
+#               duplicate-code detection. Runs scripts/quality-gate.sh so local
+#               and GitHub PR CI cannot drift.
+# Plus useful extras: test, bench, clean, fmt, clippy, doc, dup-check, build.
 #
 # The workspace now exists, so every target below runs a real command — there are
 # no "nothing to do" no-op branches.
@@ -21,17 +25,19 @@ BIN      ?= redunt-server
 
 CARGO := cargo
 
-.PHONY: help dev kill check test bench clean fmt clippy build
+.PHONY: help dev kill check test bench clean fmt clippy doc dup-check build
 
 help:
 	@echo "ReduntDB development targets:"
 	@echo "  make dev     start the dev harness on port $(DEV_PORT) (kills previous first)"
 	@echo "  make kill    stop dev processes started by 'make dev'"
-	@echo "  make check   fmt-check + clippy (-D warnings) + build + tests"
+	@echo "  make check   deterministic quality gate (fmt + clippy + doc + build + test + dup-check)"
 	@echo "  make test    run the test suite"
 	@echo "  make bench   run criterion benchmarks"
 	@echo "  make fmt     format the code"
 	@echo "  make clippy  run clippy with -D warnings"
+	@echo "  make doc     build docs with -D warnings"
+	@echo "  make dup-check  detect duplicate code (jscpd, threshold from .jscpd.json)"
 	@echo "  make build   build (release)"
 	@echo "  make clean   remove build artifacts"
 
@@ -68,17 +74,16 @@ kill:
 
 # --- quality gate ----------------------------------------------------------
 
+# The single deterministic gate (see scripts/quality-gate.sh for the stages).
+# GitHub PR CI runs exactly this, so local and CI results are identical.
 check:
-	@$(CARGO) fmt --all -- --check
-	@$(CARGO) clippy --all-targets --all-features -- -D warnings
-	@$(CARGO) build --workspace --all-features
-	@$(CARGO) test --all-features
+	@bash scripts/quality-gate.sh
 
 test:
-	@$(CARGO) test --all-features
+	@$(CARGO) test --all-features --locked
 
 bench:
-	@$(CARGO) bench
+	@$(CARGO) bench --locked
 
 # --- individual tools ------------------------------------------------------
 
@@ -86,10 +91,18 @@ fmt:
 	@$(CARGO) fmt --all
 
 clippy:
-	@$(CARGO) clippy --all-targets --all-features -- -D warnings
+	@$(CARGO) clippy --all-targets --all-features --locked -- -D warnings
+
+doc:
+	@RUSTDOCFLAGS="-D warnings" $(CARGO) doc --workspace --no-deps --all-features --locked
+
+# Duplicate-code detection. Requires `jscpd` on PATH (or Node's `npx`).
+# Fails when duplication exceeds the threshold in .jscpd.json.
+dup-check:
+	@command -v jscpd >/dev/null 2>&1 && jscpd || npx --yes jscpd@4.3.0
 
 build:
-	@$(CARGO) build --release
+	@$(CARGO) build --release --locked
 
 clean:
 	@rm -f "$(PID_FILE)" "$(LOG_FILE)"

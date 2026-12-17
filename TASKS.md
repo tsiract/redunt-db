@@ -480,6 +480,18 @@ Then the later milestones:
   milestone commits are pushed to that same branch. `main` is the only other branch.
 - [x] GitHub Actions workflow `.github/workflows/ci.yml` — runs `make check` on every pull
   request and push to `main`.
+- [x] **Deterministic quality gate** — `make check` runs `scripts/quality-gate.sh`, a single
+  gate (identical locally and in CI, so they cannot drift) that enforces:
+  - **Determinism** — the active `rustc` must equal the pinned `rust-toolchain.toml` channel,
+    and `Cargo.lock` must be present and in sync (`cargo metadata --locked`); all cargo
+    invocations use `--locked`; `rustfmt.toml` + `clippy.toml` (`msrv = "1.92"`) pin the
+    formatter and linter configuration.
+  - **Formatting** — `cargo fmt --all -- --check`.
+  - **Linting** — `cargo clippy --all-targets --all-features -D warnings`.
+  - **Docs** — `RUSTDOCFLAGS="-D warnings" cargo doc` (broken/ambiguous intra-doc links fail).
+  - **Build + test** — `cargo build --workspace --all-features` + `cargo test --all-features`.
+  - **Duplicate-code detection** — `jscpd` (version-pinned) over `crates/` (`.jscpd.json`,
+    `minTokens = 50`, `threshold = 3`); the gate fails when duplication exceeds the threshold.
 - [x] Competitive-research re-validation reports
   (`docs/plans/reports/phase0-competitive-reassessment.md`,
   `docs/plans/reports/phase0-proposal-challenges.md`) committed; REC-1 + REC-9 implemented.

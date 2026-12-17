@@ -1,4 +1,5 @@
-//! Phase 0 index kinds over the canonical [`IndexKey`] (ADR-004 IDX-2/IDX-4).
+//! Phase 0 index kinds over the canonical [`IndexKey`](crate::IndexKey)
+//! (ADR-004 IDX-2/IDX-4).
 //!
 //! Indexes are **independent storage structures** maintained at commit time
 //! (IDX-4): a write path builds the record version *and* the affected index

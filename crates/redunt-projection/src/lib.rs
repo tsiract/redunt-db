@@ -4,7 +4,7 @@
 //! automatically maintained read model — never a virtual view
 //! (`projection-engine.md` §1). This crate implements:
 //!
-//! - **M4.1** — a durable, versioned [catalog](catalog) of projection
+//! - **M4.1** — a durable, versioned [catalog] of projection
 //!   definitions with lifecycle states and lineage.
 //! - **M4.2** — typed declarative [definitions](definition) with multi-source
 //!   equi-joins, validation, and dependency-graph cycle detection.

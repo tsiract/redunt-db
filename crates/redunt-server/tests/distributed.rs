@@ -30,11 +30,16 @@
 //! served by exactly one side — no split-brain), a **rolling restart** of every
 //! node, and the loss of a **majority of nodes** — each with **no committed-data
 //! loss**.
+//!
+//! Sub-phase **P1.6e** adds a **cluster-wide backup/restore**: every node's data
+//! directory is captured into a real per-node archive (the `redunt-ops` backup
+//! container), and the whole cluster is recovered from those archives into fresh
+//! directories — every committed row intact.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -43,6 +48,7 @@ use std::time::Duration;
 
 use redunt_core::schema::ColumnId;
 use redunt_core::{RecordId, Value};
+use redunt_ops::backup::{backup_dir, restore_dir};
 use redunt_server::protocol::{read_response, write_request, Request, Response};
 
 /// Cargo-provided path to the just-built multi-node child binary.
@@ -381,6 +387,15 @@ impl Node {
         self.wire = wire;
     }
 
+    /// Start the node again on a **replacement** data directory (used to recover
+    /// a node from a restored backup); the previous directory is dropped.
+    fn restart_on_dir(&mut self, dir: tempfile::TempDir) {
+        let (child, wire) = spawn_process(self.id, self.node_bind, dir.path(), &self.peers);
+        self.dir = dir;
+        self.child = child;
+        self.wire = wire;
+    }
+
     /// A fresh client connection to this node's current wire endpoint.
     fn client(&self) -> TcpStream {
         connect(self.wire)
@@ -514,6 +529,13 @@ impl Cluster {
     /// Restore every inter-node link.
     fn heal_all(&self) {
         self.network.heal_all();
+    }
+
+    /// Crash every node (used to stop the cluster before a cluster-wide backup).
+    fn crash_all(&mut self) {
+        for node in &mut self.nodes {
+            node.crash();
+        }
     }
 }
 
@@ -996,5 +1018,70 @@ fn losing_a_majority_of_nodes_loses_no_committed_data() {
         &cluster,
         &rows,
         "a row through every node after recovering a majority loss",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Scenarios — P1.6e (cluster-wide backup / restore)
+// ---------------------------------------------------------------------------
+
+/// A **cluster-wide backup** captures every node's data directory, and the whole
+/// cluster is recovered from those archives into fresh directories: every
+/// committed row survives the round trip, and each node hosts exactly the tables
+/// it hosted before.
+#[test]
+fn a_cluster_wide_backup_restores_every_committed_row() {
+    let _guard = serial();
+    let mut cluster = Cluster::start(&[1, 2, 3]);
+    let ids = cluster.ids();
+    let rows = seed(&cluster, 1, 48, 6000);
+    let owner = owners(&cluster);
+
+    // The placement every node is expected to host after recovery.
+    let expected: BTreeMap<u64, BTreeSet<String>> = ids
+        .iter()
+        .map(|&id| {
+            let hosted = owner
+                .iter()
+                .filter(|(_, owner_id)| **owner_id == id)
+                .map(|(name, _)| name.clone())
+                .collect();
+            (id, hosted)
+        })
+        .collect();
+
+    // Cluster-wide backup: stop every node, then archive its data directory.
+    cluster.crash_all();
+    let root = tempfile::TempDir::new().expect("backup root");
+    let mut archives: Vec<(u64, PathBuf)> = Vec::new();
+    for &id in &ids {
+        let archive = root.path().join(format!("node{id}.redunt"));
+        let stats = backup_dir(cluster.node(id).dir.path(), &archive).expect("backup a node");
+        assert!(stats.files > 0, "node {id} has durable files to back up");
+        archives.push((id, archive));
+    }
+
+    // Disaster recovery: restore each archive into a fresh data directory and
+    // bring the node back up on it.
+    for (id, archive) in &archives {
+        let fresh = tempfile::TempDir::new().expect("fresh data dir");
+        let stats = restore_dir(archive, fresh.path()).expect("restore a node");
+        assert!(stats.files > 0, "restore recovered files");
+        cluster.node_mut(*id).restart_on_dir(fresh);
+    }
+
+    // Each node hosts exactly the tables it did before, and every row is readable
+    // through every node from the restored data.
+    for &id in &ids {
+        assert_eq!(
+            hosted(cluster.node(id)),
+            expected[&id],
+            "node {id} placement after restore"
+        );
+    }
+    read_all_everywhere(
+        &cluster,
+        &rows,
+        "a committed row after a cluster-wide restore",
     );
 }

@@ -728,7 +728,14 @@ Objective: validate consistency, replication, and recovery across the cluster (`
   sequence of joins/leaves (including a leave-then-rejoin recovery) converges every turn with no
   VP — and so no record — lost or split (`vp_count` and every VP's records invariant), landing on
   a **fixed point** whose placement is a function of the final membership only.
-- [ ] Cluster-wide backup/restore.
+- [x] **Cluster-wide backup/restore.** **P1.6e.** `distributed.rs` captures a whole running
+  cluster and recovers it: every node process is crashed (`crash_all`), each node's real data
+  directory is archived with the `redunt-ops` backup container (`backup_dir`, one
+  `node{id}.redunt` per node), each archive is restored into a **fresh** data directory
+  (`restore_dir`), and every node is restarted on that replacement directory. The scenario then
+  asserts each node hosts exactly the tables it hosted before and that every committed row reads
+  back through every node — so a cluster-wide restore is a real disaster-recovery round trip, not
+  an in-memory copy.
 - [ ] Scale / load validation.
 - [ ] Encode the consistency/durability **contract as tests** (`redunt-replica` `contract.rs`); every failure mode has a test.
 - [ ] Written **distributed-correctness report** (scenarios, checked invariants, residual risks).

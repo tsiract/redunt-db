@@ -14,6 +14,7 @@ redunt-tx = { path = "../redunt-tx" }
 redunt-query = { path = "../redunt-query" }
 redunt-projection = { path = "../redunt-projection" }
 redunt-partition = { path = "../redunt-partition" }
+redunt-cluster = { path = "../redunt-cluster" }
 redunt-ops = { path = "../redunt-ops" }
 crc32fast.workspace = true
 thiserror.workspace = true

@@ -1,0 +1,14 @@
+[package]
+name = "redunt-cluster"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ReduntDB cluster management (WS9/M9): the control plane — node membership with failure domains, a failure-domain-aware placement/allocator, safe rebalancing (snapshot → catch-up → epoch bump → activate → retire) over the epoch-stamped partition map, and a metadata catalog. Deterministic and off the data-plane write path (ADR-007 §3.5)."
+
+[dependencies]
+redunt-partition = { path = "../redunt-partition" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

@@ -1,0 +1,21 @@
+[package]
+name = "redunt-query"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ReduntDB query execution kernel: index-selected flat reads, filtering, sorting, keyset pagination, bounded streaming aggregation, and on-demand query-backed (MIMIC) fields (ADR-004/005/006)."
+publish = false
+
+[dependencies]
+redunt-core = { path = "../redunt-core" }
+redunt-storage = { path = "../redunt-storage" }
+redunt-index = { path = "../redunt-index" }
+uuid = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[features]
+default = []

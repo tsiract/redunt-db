@@ -1,0 +1,23 @@
+[package]
+name = "redunt-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ReduntDB operator CLI (WS10/M10): talk to a running redunt-server over the wire (health/readiness/metrics/placement/projection-lag) and run local backup/restore over a data directory."
+
+[[bin]]
+name = "redunt"
+path = "src/main.rs"
+
+[lib]
+name = "redunt_cli"
+path = "src/lib.rs"
+
+[dependencies]
+redunt-server = { path = "../redunt-server" }
+redunt-ops = { path = "../redunt-ops" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

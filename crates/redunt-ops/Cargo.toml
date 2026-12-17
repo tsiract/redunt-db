@@ -1,0 +1,16 @@
+[package]
+name = "redunt-ops"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ReduntDB operational tooling (WS10/M10): a dependency-light metrics registry with Prometheus text exposition, a health/readiness model, a real CRC-checked backup/restore container over the data directory, and operator inspection renderers for partition placement and projection lag."
+
+[dependencies]
+redunt-partition = { path = "../redunt-partition" }
+redunt-projection = { path = "../redunt-projection" }
+crc32fast = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

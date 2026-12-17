@@ -1,0 +1,22 @@
+[package]
+name = "redunt-projection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ReduntDB physical projection engine: durable versioned catalog, declarative definitions, snapshot backfill, and incremental maintenance (ADR-006)."
+publish = false
+
+[dependencies]
+redunt-core = { path = "../redunt-core" }
+redunt-storage = { path = "../redunt-storage" }
+redunt-index = { path = "../redunt-index" }
+uuid = { workspace = true }
+thiserror = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[features]
+default = []

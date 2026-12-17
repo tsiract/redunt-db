@@ -1,0 +1,14 @@
+[package]
+name = "redunt-replica"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ReduntDB replication feasibility (WS8/M8): a per-partition log-shipping harness (quorum commit, leader failover, snapshot-vs-incremental catch-up) and an encoded consistency/durability contract. A simulator, not a consensus implementation (ADR-007 / replication.md)."
+
+[dependencies]
+redunt-partition = { path = "../redunt-partition" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

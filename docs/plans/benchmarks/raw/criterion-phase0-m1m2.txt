@@ -1,0 +1,164 @@
+[1m[92m   Compiling[0m proc-macro2 v1.0.107
+[1m[92m   Compiling[0m quote v1.0.47
+[1m[92m   Compiling[0m unicode-ident v1.0.27
+[1m[92m   Compiling[0m cfg-if v1.0.5
+[1m[92m   Compiling[0m libc v0.2.191
+[1m[92m   Compiling[0m serde_core v1.0.230
+[1m[92m   Compiling[0m syn v3.0.10
+[1m[92m   Compiling[0m zmij v1.0.23
+[1m[92m   Compiling[0m serde_json v1.0.157
+[1m[92m   Compiling[0m getrandom v0.4.4
+[1m[92m   Compiling[0m memchr v2.8.4
+[1m[92m   Compiling[0m itoa v1.0.19
+[1m[92m   Compiling[0m rand_core v0.10.1
+[1m[92m   Compiling[0m syn v2.0.119
+[1m[92m   Compiling[0m crc32fast v1.5.6
+[1m[92m   Compiling[0m zerocopy v0.8.66
+[1m[92m   Compiling[0m thiserror v2.0.21
+[1m[92m   Compiling[0m thiserror-impl v2.0.21
+[1m[92m   Compiling[0m redb v2.6.4
+[1m[92m   Compiling[0m serde v1.0.230
+[1m[92m   Compiling[0m zerocopy-derive v0.8.66
+[1m[92m   Compiling[0m uuid v1.29.3
+[1m[92m   Compiling[0m serde_derive v1.0.230
+[1m[92m   Compiling[0m autocfg v1.5.2
+[1m[92m   Compiling[0m num-traits v0.2.19
+[1m[92m   Compiling[0m redunt-core v0.0.0 (/workspace/crates/redunt-core)
+[1m[92m   Compiling[0m half v2.7.1
+[1m[92m   Compiling[0m regex-syntax v0.8.12
+[1m[92m   Compiling[0m anstyle v1.0.15
+[1m[92m   Compiling[0m clap_lex v1.1.2
+[1m[92m   Compiling[0m either v1.19.0
+[1m[92m   Compiling[0m rustix v1.1.6
+[1m[92m   Compiling[0m ciborium-io v0.2.2
+[1m[92m   Compiling[0m ciborium-ll v0.2.2
+[1m[92m   Compiling[0m itertools v0.10.5
+[1m[92m   Compiling[0m clap_builder v4.6.10
+[1m[92m   Compiling[0m regex-automata v0.4.19
+[1m[92m   Compiling[0m redunt-storage v0.0.0 (/workspace/crates/redunt-storage)
+[1m[92m   Compiling[0m same-file v1.0.6
+[1m[92m   Compiling[0m linux-raw-sys v0.12.1
+[1m[92m   Compiling[0m bitflags v2.13.2
+[1m[92m   Compiling[0m once_cell v1.21.4
+[1m[92m   Compiling[0m cast v0.3.0
+[1m[92m   Compiling[0m criterion-plot v0.5.0
+[1m[92m   Compiling[0m walkdir v2.5.1
+[1m[92m   Compiling[0m redunt-index v0.0.0 (/workspace/crates/redunt-index)
+[1m[92m   Compiling[0m regex v1.13.2
+[1m[92m   Compiling[0m clap v4.6.10
+[1m[92m   Compiling[0m ciborium v0.2.2
+[1m[92m   Compiling[0m tinytemplate v1.2.1
+[1m[92m   Compiling[0m is-terminal v0.4.17
+[1m[92m   Compiling[0m fastrand v2.5.0
+[1m[92m   Compiling[0m anes v0.1.6
+[1m[92m   Compiling[0m oorandom v11.1.5
+[1m[92m   Compiling[0m criterion v0.5.1
+[1m[92m   Compiling[0m tempfile v3.27.0
+[1m[92m   Compiling[0m redunt-bench v0.0.0 (/workspace/crates/redunt-bench)
+[1m[92m    Finished[0m `bench` profile [optimized] target(s) in 1m 54s
+[1m[92m     Running[0m benches/index_lookup.rs (target/release/deps/index_lookup-a0480d661e1415db)
+[index_lookup] 10000 entries per index; probing the median key
+Benchmarking index_lookup/ordered_point_lookup
+Benchmarking index_lookup/ordered_point_lookup: Warming up for 3.0000 s
+Benchmarking index_lookup/ordered_point_lookup: Collecting 100 samples in estimated 5.0007 s (20M iterations)
+Benchmarking index_lookup/ordered_point_lookup: Analyzing
+index_lookup/ordered_point_lookup
+                        time:   [240.70 ns 257.00 ns 275.32 ns]
+                        thrpt:  [3.6321 Melem/s 3.8910 Melem/s 4.1546 Melem/s]
+Found 19 outliers among 100 measurements (19.00%)
+  3 (3.00%) high mild
+  16 (16.00%) high severe
+Benchmarking index_lookup/hash_point_lookup
+Benchmarking index_lookup/hash_point_lookup: Warming up for 3.0000 s
+Benchmarking index_lookup/hash_point_lookup: Collecting 100 samples in estimated 5.0011 s (17M iterations)
+Benchmarking index_lookup/hash_point_lookup: Analyzing
+index_lookup/hash_point_lookup
+                        time:   [274.50 ns 298.84 ns 325.45 ns]
+                        thrpt:  [3.0727 Melem/s 3.3463 Melem/s 3.6429 Melem/s]
+Found 23 outliers among 100 measurements (23.00%)
+  2 (2.00%) high mild
+  21 (21.00%) high severe
+Benchmarking index_lookup/ordered_range_100
+Benchmarking index_lookup/ordered_range_100: Warming up for 3.0000 s
+Benchmarking index_lookup/ordered_range_100: Collecting 100 samples in estimated 5.0216 s (576k iterations)
+Benchmarking index_lookup/ordered_range_100: Analyzing
+index_lookup/ordered_range_100
+                        time:   [8.3494 µs 8.9714 µs 9.6549 µs]
+                        thrpt:  [103.57 Kelem/s 111.47 Kelem/s 119.77 Kelem/s]
+Found 21 outliers among 100 measurements (21.00%)
+  2 (2.00%) high mild
+  19 (19.00%) high severe
+
+[1m[92m     Running[0m benches/record_codec.rs (target/release/deps/record_codec-85a231b23043cd59)
+[record_codec] mean encoded size = 90 bytes over 1000 records
+Benchmarking record_codec/encode
+Benchmarking record_codec/encode: Warming up for 3.0000 s
+Benchmarking record_codec/encode: Collecting 100 samples in estimated 5.1761 s (76k iterations)
+Benchmarking record_codec/encode: Analyzing
+record_codec/encode     time:   [67.104 µs 71.159 µs 75.369 µs]
+                        thrpt:  [13.268 Melem/s 14.053 Melem/s 14.902 Melem/s]
+Found 24 outliers among 100 measurements (24.00%)
+  22 (22.00%) high mild
+  2 (2.00%) high severe
+Benchmarking record_codec/decode
+Benchmarking record_codec/decode: Warming up for 3.0000 s
+Benchmarking record_codec/decode: Collecting 100 samples in estimated 5.1881 s (20k iterations)
+Benchmarking record_codec/decode: Analyzing
+record_codec/decode     time:   [252.47 µs 263.60 µs 275.53 µs]
+                        thrpt:  [3.6294 Melem/s 3.7937 Melem/s 3.9608 Melem/s]
+Found 21 outliers among 100 measurements (21.00%)
+  21 (21.00%) high severe
+
+[1m[92m     Running[0m benches/storage_compare.rs (target/release/deps/storage_compare-b4503b2bbd46c3f5)
+Benchmarking storage/memory_insert_batch
+Benchmarking storage/memory_insert_batch: Warming up for 3.0000 s
+Benchmarking storage/memory_insert_batch: Collecting 10 samples in estimated 5.0411 s (5005 iterations)
+Benchmarking storage/memory_insert_batch: Analyzing
+storage/memory_insert_batch
+                        time:   [829.98 µs 906.80 µs 996.19 µs]
+                        thrpt:  [1.0038 Melem/s 1.1028 Melem/s 1.2049 Melem/s]
+Benchmarking storage/redb_insert_batch
+Benchmarking storage/redb_insert_batch: Warming up for 3.0000 s
+Benchmarking storage/redb_insert_batch: Collecting 10 samples in estimated 5.5268 s (275 iterations)
+Benchmarking storage/redb_insert_batch: Analyzing
+storage/redb_insert_batch
+                        time:   [15.778 ms 15.807 ms 15.848 ms]
+                        thrpt:  [63.099 Kelem/s 63.261 Kelem/s 63.380 Kelem/s]
+
+Benchmarking storage_point_get/memory
+Benchmarking storage_point_get/memory: Warming up for 3.0000 s
+Benchmarking storage_point_get/memory: Collecting 10 samples in estimated 5.0223 s (8965 iterations)
+Benchmarking storage_point_get/memory: Analyzing
+storage_point_get/memory
+                        time:   [516.11 µs 581.86 µs 659.90 µs]
+                        thrpt:  [1.5154 Melem/s 1.7186 Melem/s 1.9376 Melem/s]
+Benchmarking storage_point_get/redb
+Benchmarking storage_point_get/redb: Warming up for 3.0000 s
+[storage_point_get] redb file = 1589248 bytes for 1000 records
+[storage_point_get] redb file = 1589248 bytes for 1000 records
+[storage_point_get] redb file = 1589248 bytes for 1000 records
+[storage_point_get] redb file = 1589248 bytes for 1000 records
+[storage_point_get] redb file = 1589248 bytes for 1000 records
+[storage_point_get] redb file = 1589248 bytes for 1000 records
+[storage_point_get] redb file = 1589248 bytes for 1000 records
+[storage_point_get] redb file = 1589248 bytes for 1000 records
+[storage_point_get] redb file = 1589248 bytes for 1000 records
+[storage_point_get] redb file = 1589248 bytes for 1000 records
+[storage_point_get] redb file = 1589248 bytes for 1000 records
+Benchmarking storage_point_get/redb: Collecting 10 samples in estimated 5.0154 s (3025 iterations)
+[storage_point_get] redb file = 1589248 bytes for 1000 records
+[storage_point_get] redb file = 1589248 bytes for 1000 records
+[storage_point_get] redb file = 1589248 bytes for 1000 records
+[storage_point_get] redb file = 1589248 bytes for 1000 records
+[storage_point_get] redb file = 1589248 bytes for 1000 records
+[storage_point_get] redb file = 1589248 bytes for 1000 records
+[storage_point_get] redb file = 1589248 bytes for 1000 records
+[storage_point_get] redb file = 1589248 bytes for 1000 records
+[storage_point_get] redb file = 1589248 bytes for 1000 records
+[storage_point_get] redb file = 1589248 bytes for 1000 records
+Benchmarking storage_point_get/redb: Analyzing
+storage_point_get/redb  time:   [1.4311 ms 1.6524 ms 1.9113 ms]
+                        thrpt:  [523.21 Kelem/s 605.19 Kelem/s 698.77 Kelem/s]
+Found 2 outliers among 10 measurements (20.00%)
+  2 (20.00%) high severe
+

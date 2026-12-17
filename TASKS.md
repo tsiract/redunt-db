@@ -1,0 +1,500 @@
+# TASKS.md — ReduntDB Phase 0 Work Inventory
+
+Legend: `[x]` done · `[~]` in progress · `[ ]` todo · `[!]` blocked.
+Scope note: the earlier "documentation first" directive is **superseded**. Documentation is
+complete; a Phase 0 **execution** directive authorized the Rust prototypes, which have now
+started — M1 (record storage), M2 (indexing), **M3 (single-node transactions + crash
+recovery)**, **M4 (physical projection engine — M4.1–M4.5)**, **M5 (query execution +
+query-backed `QUERY MIMIC` fields)**, **M6 (single-node database process + wire protocol +
+shard-per-core runtime)**, **M7 (distributed partitioning: virtual partitions, rendezvous
+placement, epoch-stamped partition map, ownership fencing, migration simulator)**,
+**M8 (replication feasibility: per-partition log-shipping harness + encoded consistency/
+durability contract, no custom Raft)**, **M9 (cluster management: control-plane membership
+with failure domains, a failure-domain-aware allocator, safe rebalancing via
+snapshot → catch-up → epoch bump → activate → retire, and a metadata catalog)**, and
+**M10 (operational tooling: a dependency-light metrics registry with Prometheus exposition +
+health/readiness + CRC-checked backup/restore + operator inspection in `redunt-ops`, the
+runtime metrics/health/readiness/placement/projection-lag surface in `redunt-server`, and a
+`redunt-cli` operator binary)** are implemented;
+M3 is measured. The single-node process is now operable.
+
+A 2026-12-17 **competitive-research re-validation** (delivered as
+`docs/plans/reports/phase0-competitive-reassessment.md` and
+`docs/plans/reports/phase0-proposal-challenges.md`) challenged every ReduntDB proposal against
+PostgreSQL/MongoDB/CockroachDB/ScyllaDB/Cassandra/FoundationDB/TiDB/RocksDB/SQLite et al. Its
+findings feed the milestone work: the code-only recommendations (REC-1 record-format
+properties, REC-9 projection staleness correctness) are implemented with the code they
+protect; the benchmark recommendations (REC-3/4/5/6) remain open experiments.
+
+## A. Research (Deliverable A — §3 systems + §3.8 additional systems)
+
+Core deep-dives:
+
+- [x] `docs/inspirations/mongodb.md`
+- [x] `docs/inspirations/postgresql.md`
+- [x] `docs/inspirations/yugabytedb.md`
+- [x] `docs/inspirations/cockroachdb.md`
+- [x] `docs/inspirations/materialize.md`
+- [x] `docs/inspirations/scylladb.md`
+- [x] `docs/inspirations/foundationdb.md`
+- [x] `docs/inspirations/tikv.md`
+- [x] `docs/inspirations/storage-engine-comparison.md`
+
+Additional systems (`PLAN.md` §3.8):
+
+- [x] `docs/inspirations/tidb.md`
+- [x] `docs/inspirations/rocksdb.md`
+- [x] `docs/inspirations/cassandra.md`
+- [x] `docs/inspirations/redis.md`
+- [x] `docs/inspirations/surrealdb.md`
+- [x] `docs/inspirations/ferretdb.md`
+- [x] `docs/inspirations/duckdb.md`
+- [x] `docs/inspirations/singlestore.md`
+- [x] `docs/inspirations/pinot.md`
+- [x] `docs/inspirations/clickhouse.md`
+
+Cross-system synthesis:
+
+- [x] `docs/inspirations/feature-analysis-matrix.md` — piece-by-piece feature analysis of every reference system (Part A: 10 cross-cutting matrices; Part B: 12 trade-off analyses; Part C: ReduntDB feature inventory; Part D: `PLAN.md` §13 Q1–Q37 traceability; Gaps & open questions).
+
+## B. Architecture specification (Deliverable B)
+
+- [x] `docs/plans/architecture/reduntdb-overview.md` (canonical)
+- [x] `docs/plans/architecture/data-model.md`
+- [x] `docs/plans/architecture/record-format.md`
+- [x] `docs/plans/architecture/storage-engine.md`
+- [x] `docs/plans/architecture/indexing.md`
+- [x] `docs/plans/architecture/transaction-model.md`
+- [x] `docs/plans/architecture/projection-engine.md`
+- [x] `docs/plans/architecture/query-execution.md`
+- [x] `docs/plans/architecture/distributed-architecture.md`
+- [x] `docs/plans/architecture/partitioning.md`
+- [x] `docs/plans/architecture/replication.md`
+- [x] `docs/plans/architecture/rust-architecture.md`
+- [x] `docs/plans/architecture/phase-1-roadmap.md` (Deliverable F)
+- [x] `docs/plans/architecture/recovery.md`
+
+## C. Architecture Decision Records (Deliverable E)
+
+- [x] `docs/plans/decisions/ADR-001-storage-engine.md`
+- [x] `docs/plans/decisions/ADR-002-record-identifiers.md`
+- [x] `docs/plans/decisions/ADR-003-record-format.md`
+- [x] `docs/plans/decisions/ADR-004-indexing.md`
+- [x] `docs/plans/decisions/ADR-005-transaction-model.md`
+- [x] `docs/plans/decisions/ADR-006-projection-engine.md`
+- [x] `docs/plans/decisions/ADR-007-partitioning.md`
+- [x] `docs/plans/decisions/ADR-008-concurrency-model.md`
+- [x] `docs/plans/decisions/ADR-009-order-preserving-key-encoding.md` (Phase 0.2 — fixed-width inverted big-endian `commit_ts`; LEB128 is not order-preserving)
+
+## D. Experiment designs (Deliverable C — design portion)
+
+- [x] `docs/plans/experiments/record-storage.md` (Exp. 1)
+- [x] `docs/plans/experiments/indexing.md` (Exp. 2)
+- [x] `docs/plans/experiments/transactions.md` (Exp. 3)
+- [x] `docs/plans/experiments/projections.md` (Exp. 4)
+- [x] `docs/plans/experiments/query-mimic.md` (Exp. 5)
+- [x] `docs/plans/experiments/concurrency.md` (Exp. 6)
+- [x] `docs/plans/experiments/partitioning.md` (Exp. 7)
+- [x] `docs/plans/experiments/replication.md` (Exp. 8)
+
+## E. Benchmarks (Deliverable D — methodology portion)
+
+- [x] `docs/plans/benchmarks/methodology.md`
+- [x] `docs/plans/benchmarks/environment.md` (now records three `ENV-ID`s: `env-phase0-2026-12-16-a`, `env-phase0-2026-12-17-a`, `env-phase0-2026-12-17-b`)
+- [x] `docs/plans/benchmarks/results.md` (Exp1 storage + codec, Exp2 indexing, **Exp3 transactions/WAL** measured — §3–§6; Exp4–Exp7 pending)
+- [x] `docs/plans/benchmarks/conclusions.md` (findings F1–F7 + limitations recorded; remaining questions pending)
+
+## F. Prototype implementation (Deliverable C — code portion) — IN PROGRESS (M1 + M2 + Phase 0.2 + M3 + M4 + M5 + M6 + M7 + M8 + M9 + M10 done)
+
+- [x] Scaffold Rust workspace (`Cargo.toml`, `Cargo.lock`, `crates/`, `rust-toolchain.toml`)
+- [x] `Makefile` with `dev`, `kill`, `check`, `test`, `bench`, `clean` (active; no docs-stage no-ops)
+- [x] `redunt-core` (UUIDv7 IDs, values, schema, codec, record) — record format v1
+- [x] `redunt-storage` (engine trait, keyspace, record store, in-memory + redb substrate)
+- [x] `redunt-index` (canonical order-preserving `IndexKey`, ordered + hash indexes)
+- [x] `redunt-tx` (WAL + MVCC record versions + OCC transactions) — **M3**
+- [x] `redunt-projection` (durable catalog, declarative definitions, snapshot backfill, incremental maintenance, incremental aggregates) — **M4**
+- [x] `redunt-server` (library + binary; **M6** wire protocol + shard-per-core runtime behind `make dev`)
+- [x] `redunt-partition` (fixed virtual partitions, rendezvous placement, epoch-stamped map + fencing, migration simulator) — **M7**
+- [x] `redunt-replica` (per-partition log-shipping harness: quorum commit, leader failover, snapshot/incremental catch-up, failure-domain spread, encoded consistency/durability contract) — **M8**
+- [x] `redunt-cluster` (control plane: node membership + failure domains, failure-domain-aware allocator, safe rebalancing lifecycle, metadata catalog) — **M9**
+- [x] `redunt-ops` (dependency-light ops toolkit: Prometheus metrics registry, health/readiness model, CRC-checked backup/restore container, placement/lag inspection renderers) — **M10**
+- [x] `redunt-cli` (operator binary: wire commands + local backup/restore) — **M10**
+- [x] `benches/` (Criterion) — `record_codec`, `index_lookup`, `storage_compare` (vs in-memory, redb, Fjall, SQLite), `transactions` (M3)
+- [x] `make check` green end-to-end (fmt + clippy `-D warnings` + build + tests)
+
+### F.1 Phase 0.2 — storage & index validation
+
+- [x] Dedicated **percentile pass** (true p50/p90/p95/p99/max, nearest-rank over raw samples) in `storage_compare` and `record_codec`
+- [x] Per-record insert latency **and** batch throughput measured separately; setup/execute/teardown isolated
+- [x] Comparators **Fjall 2.11.2** and **SQLite (rusqlite 0.32.1)** added at matched per-commit durability; RocksDB **out of scope** on this disk (documented, not fabricated)
+- [x] Codec decode-outlier investigation → host-scheduling artifact, recorded (`results.md` §3.2)
+- [x] Environment metadata + benchmark config recorded (`environment.md` §3, `env-phase0-2026-12-17-a`)
+- [x] Property/boundary tests for `IndexKey` (encode/decode/order/NUL-escaping/composite/descending) — 14 proptest + 2 tests
+- [x] Property/boundary tests for the version key (inverted BE `commit_ts` ordering) in `redunt-storage`
+- [x] Composite-key half-open range-boundary test
+- [x] Index insertion/update-overhead benchmark (`index_write`)
+- [x] **ADR-009** (version-key encoding) + correction of `storage-engine.md` §5.2–§5.4
+- [ ] Larger tiers (100k / 1M / 10M) and concurrency/recovery-crash runs
+
+### F.2 M3 — single-node transactions & crash recovery
+
+Delivered in the new `redunt-tx` crate (`crates/redunt-tx`); single-node, scopes 1–2 only.
+
+- [x] **Step 2 — versioned WAL** (`src/wal.rs`): file header `WAL_MAGIC`+version, length-prefixed
+  CRC32 frames, explicit record types (`Begin`/`Put`/`Delete`/`Commit`/`Abort`/`Checkpoint`),
+  transaction ids, deterministic ordering, torn-tail vs mid-log corruption distinction,
+  replay, safe truncated/corrupted tails. 11 unit tests.
+- [x] **Step 3 — atomic transactions** (`src/tx.rs`): typed API — begin, read, insert,
+  insert_with_id, update, delete, commit, rollback; all-or-nothing commit; failed commit aborts
+  cleanly. 14 tests (`tests/transactions.rs`).
+- [x] **Step 4 — MVCC & snapshot reads** (`src/manager.rs`, ADR-009 key encoding): multiple
+  committed versions, snapshot `ts` boundary, readers never see uncommitted writes, tombstones.
+  7 tests (`tests/mvcc.rs`).
+- [x] **Step 5 — OCC** (`src/manager.rs`): write-write conflict detection (first-committer-wins),
+  deterministic `TxError::Conflict`, concurrent reader/writer tests. 8 tests (`tests/occ.rs`).
+- [x] **Step 6 — crash & recovery harness** (`src/bin/fault_driver.rs` + `src/fault.rs` +
+  `tests/recovery.rs`): **real child processes** (`SIGABRT` via `REDUNT_FAULT_POINT`) terminated
+  at defined boundaries (before WAL write, after begin, after WAL sync before apply, after
+  apply, during replay, during checkpoint); corruption/repeat-recovery/truncated-tail tests.
+  11 tests.
+- [x] **Step 7 — benchmarks** (`crates/redunt-bench/benches/transactions.rs`): begin/commit,
+  single/multi-record tx, batch commit, snapshot reads, concurrent readers/writers, mixed
+  workload, WAL throughput + sync overhead, recovery vs WAL size; percentiles + throughput +
+  RSS + env metadata; recorded in `results.md` §6 (`env-phase0-2026-12-17-b`).
+- [x] Durability ordering (WAL `fsync` before visibility/ack) implemented and documented
+- [x] ADR-005 "Implementation status (M3)" + guarantee ledger kept honest (SI only, no GC, no
+  distributed commit; process-crash ≠ power-loss)
+- [ ] **Deferred (out of scope):** garbage collection / version reclamation; group commit;
+  serializable isolation; distributed commit (scopes 4–5)
+
+### F.3 M4 — physical projection engine
+
+Delivered in `crates/redunt-projection` (six modules: `catalog`, `definition`, `storage`,
+`source`, `change_feed`, `engine`, plus `aggregate`/`codec`/`error`). Scope is the *bounded*
+operator set (`projection-engine.md` §3, ADR-006); the whole engine is not claimed.
+
+- [x] **M4.1 — durable versioned typed catalog** (`catalog.rs`, `storage.rs`): `ProjectionCatalog`
+  with monotonic id allocation, definition versioning, lifecycle states
+  (`Defined → Building → Ready / Failed`) and validated transitions; own key spaces
+  (`KS_PROJ_CATALOG`/`_RECORD`/`_INDEX`/`_STATE`/`_CHANGE`).
+- [x] **M4.2 — typed declarative definitions** (`definition.rs`): `ProjectionDefinition`
+  (kind, anchor, sources, relations, typed output fields, primary key, indexes) with
+  `FieldOrigin::{SourceColumn, Count, Aggregate, Const, Arithmetic}`, builder + full
+  `validate()` (join tree, nullability, cycles, lineage) and a canonical `encode`/`decode`.
+- [x] **M4.3 — snapshot backfill + physical materialization** (`engine.rs` `build`,
+  `source.rs`): one captured `snapshot_ts` (consistent snapshot), bounded `BUILD_BATCH` scans
+  with a durable resume cursor, **build generations** with staging → atomic publish
+  (generation pointer + watermark + lag durable *before* lifecycle flips to `Ready`),
+  restart-safe resume, previous-generation GC.
+- [x] **M4.4 — incremental maintenance** (`engine.rs` `maintain`, `change_feed.rs`): a
+  `ChangeTrackingStore` decorator appends one feed entry per source record **inside the same
+  commit batch** as the write; `maintain` filters by the projection's source tables (dependency
+  registry from `lineage`), resolves affected anchors (relation index for parent→children),
+  applies true commit-ordered deltas, advanced atomically with the watermark (idempotency key),
+  and exposes lag via `LagMetadata`.
+- [x] **M4.5 — deletes/tombstones + computed fields** (`aggregate.rs`): tombstone retraction;
+  incremental `COUNT`/`SUM`/`MIN`/`MAX` (`AggState`) with correct extremum recovery on deletion
+  (multiset), exact int/decimal summation with documented float degradation; computed
+  `Arithmetic` output expressions.
+- [x] Projection test harness (7 tests): join backfill, snapshot consistency + catch-up,
+  incremental maintenance (insert/update/delete, parent rename), independent-index maintenance,
+  aggregate COUNT/SUM/MIN/MAX maintenance, state guards + idempotent re-maintenance, and
+  **REC-9 staleness correctness**.
+- [x] **Deferred (out of scope for M4):** general multi-row grouping; child-side materialization
+  in a row projection (explicit `Error::Unsupported`); sync-mode-specific atomic source abort
+  (REC-9 second half); Exp4 (incremental-vs-recompute, fan-out, lag) still pending.
+
+### F.4 M5 — query execution (`redunt-query`, `QUERY MIMIC` fields)
+
+Delivered in the new `redunt-query` crate (`crates/redunt-query`); the **flat pipeline**
+(`query-execution.md` QE-1), not a SQL engine (QE-6 fail-loud scope).
+
+- [x] **Flat pipeline** (`src/exec.rs`): scan / index seek → residual filter → keyset bound →
+  column projection → sort → limit → page + cursor, with row/page/group ceilings enforced as
+  hard errors ([`Error::ResourceLimit`]), never silent truncation (ADR-008).
+- [x] **Heuristic planner** (`src/plan.rs`, QE-3/QE-4/§5.1): hash-equality seek, ordered
+  prefix/range scans, `OrderedScan` (an index used purely to provide a requested sort), and a
+  full-scan fallback — scored so a usable index prefix is never silently ignored; `Plan::satisfies_sort`
+  makes "does the access path provide the order" a first-class property.
+- [x] **Two execution modes** (`src/exec.rs`): a bounded **ordered stream** (keyset exact,
+  scan stops one row past the page, memory `O(page)`) when the plan provides the sort, and a
+  **blocking sort** bounded by `max_rows_scanned` otherwise; both order by the single shared
+  `compare_positions`, so streaming and cursor resumption never disagree.
+- [x] **Predicates & keyset pagination** (`src/predicate.rs`, `src/cursor.rs`): SQL 3-valued
+  logic (NULL never matches a comparison), top-level range extraction for the planner, and a
+  snapshot-carrying opaque cursor; a proptest proves page-walk is a stable bijection.
+- [x] **Streaming aggregation** (`src/aggregate.rs`): `COUNT`/`SUM`/`MIN`/`MAX`, grouped with a
+  bounded group ceiling.
+- [x] **Query-backed (`QUERY MIMIC`) fields** (`src/mimic.rs`): `QueryBackedField` +
+  `MimicResolver::resolve` — an indexed sub-query (lookup or hash-equality) resolved on demand,
+  with the nested query's limits capped by the parent's budget; **implemented, not deferred**.
+- [x] Order agreement: the executor, keyset cursor, and canonical `IndexKey` codec share one
+  total order (`src/value.rs::cmp_values`, `rank`), so a sort and an index scan are byte-identical.
+- [x] Integration tests (`tests/mimic_pagination.rs`): keyset pagination bijection (proptest),
+  hot-parent pages bounded + full coverage, unindexed resolution falls back to scan but stays
+  correct, blocking sort across pages on a non-indexed column.
+- [ ] **Deferred (out of scope for M5):** SQL surface/parser; JOIN execution (QE-1 — expressed as
+  query-backed fields); distributed/shard-parallel query; Exp5 at ≥1M children (benchmark pending).
+
+### F.5 M6 — single-node database process + wire protocol (`redunt-server`)
+
+Delivered in `crates/redunt-server` as a **library + binary**, composing the M1–M5 subsystems
+behind a wire protocol and a shard-per-core runtime (`phase-1-roadmap.md` WS6, ADR-008).
+
+- [x] **Wire protocol** (`src/protocol.rs`): dependency-free, length-prefixed, CRC32-checked,
+  versioned frames over `TcpStream`; request/response kinds for Ping, Health, CreateTable,
+  ListTables, Insert, Get, Update, Delete, Query; a `Value` codec reusing the record-format tags
+  so the system has one integer encoding. Rejects oversized lengths, CRC mismatches, unknown
+  versions/kinds, and truncation; both endpoints roundtrip every message.
+- [x] **Configuration** (`src/config.rs`): `ServerConfig` from `DEV_BIND`/`DEV_PORT`/`DEV_DIR`/
+  `REDUNT_SHARDS`/`REDUNT_QUEUE_DEPTH` with validated defaults (shard count = available
+  parallelism, capped), honouring the `make dev` environment.
+- [x] **Shard-per-core runtime** (`src/shard.rs`, `src/runtime.rs`): each shard owns its own
+  `Arc<RedbStore>` and one `TransactionManager` per hosted table; a table is a pure function of
+  its name (`fnv1a_64` id → `% shard_count`), so routing and identity survive restarts with no
+  shared counter. Requests are routed to the owner shard over a **bounded** channel and answered
+  synchronously — no async task per storage op. Ping/Health/ListTables are answered by the
+  runtime (aggregated across shards).
+- [x] **Table catalog** (`src/shard.rs`): table registrations persist to `KS_CATALOG` and are
+  replayed on startup, reopening each table's WAL.
+- [x] **Testable server** (`src/runtime.rs` `Server`): `bind`/`local_addr`/`run` split so a test
+  can learn the bound port; `serve` is the binary entry point.
+- [x] Tests: 15 unit (protocol round-trips + corrupt/oversized/EOF rejection, config validation,
+  shard create/insert/get, runtime routing/aggregation) + 2 **wire integration tests**
+  (`tests/wire.rs`) driving a real socket end-to-end (create/insert/get/update/delete/query/
+  list/health, cross-connection visibility, typed unknown-table error).
+- [x] `make dev` / `make kill` / `make check` green; the process binds the port and serves.
+- [ ] **Deferred (out of scope for M6, honesty boundary):** index DDL and projection DDL over the
+  wire (needs a commit-time index-maintenance hook in the M3 manager — the next increment), so a
+  table plans against an empty index set (a correct full scan); no authentication/TLS; no
+  connection pooling (one thread per connection); distributed routing/replication (M7–M10).
+
+### F.6 M7 — distributed partitioning (`redunt-partition`)
+
+Delivered as a new, self-contained `crates/redunt-partition` library (ADR-007; `phase-1-roadmap.md`
+WS7). It is the placement/routing layer only — deterministic, dependency-light (only `thiserror`),
+and performs no IO. It implements the machinery WS8/WS9 will build on; it is **not** replication
+and **not** distributed transactions.
+
+- [x] **Fixed virtual partitions** (`src/ids.rs`, `src/keys.rs`): a stable `NodeId`/`VpId`,
+  `DEFAULT_VP_COUNT = 4096` (independent of node count), `DEFAULT_REPLICATION_FACTOR = 3`; a
+  `PartitionKey` maps to a VP with `hash(key) % vp_count` — a modulo by the **fixed** VP count,
+  **never** `hash % node_count`.
+- [x] **Colocation & bucketing** (`src/keys.rs`): records sharing a `PartitionKey` colocate
+  (same VP → same owner); `PartitionKey::bucketed(b)` and `bucket_for` split an oversized
+  parent/tenant across VPs so one huge key cannot become an unbounded hotspot.
+- [x] **Rendezvous (HRW) placement** (`src/placement.rs`): owner = `argmax score(vp, node)`,
+  deterministic with an explicit tie-break; a cluster seed re-scatters placement; replica-set
+  *placement intent* (top-`rf`, distinct) is recorded but replication is not implemented.
+  Modulo is documented as disallowed; consistent hashing is the fallback.
+- [x] **Stable, dependency-free hashing** (`src/hash.rs`): FNV-1a + a SplitMix64 finalizer, so
+  routing is reproducible across processes/restarts without a hashing dependency (verified
+  against known FNV-1a vectors).
+- [x] **Epoch-stamped partition map + fencing** (`src/map.rs`): a `PartitionMap` (`vp -> owner`,
+  `ownership_epoch`, replica set, state, `topology_epoch`); `verify_owner`/`verify_token` reject
+  a stale owner (epoch `<` current — the split-brain case, reported as `StaleEpoch` before the
+  owner check) or a premature one; `commit_owner`/`apply_migration` bump the ownership epoch and
+  the topology epoch. `mark_migrating` models the migrate/active/retiring states.
+- [x] **Topology-epoch router** (`src/router.rs`): caches the map and refreshes **only** on a
+  strictly newer `topology_epoch` (`Refresh::Adopted` / `Refresh::Stale`), so a delayed update
+  can never roll routing backwards; `owner_of_key` is the end-to-end `key -> VP -> owner` route.
+- [x] **Migration simulator** (`src/migration.rs`): `plan_rebalance`/`plan_between` compute the
+  whole-VP moves a membership change causes; `MigrationPlan` reports `vps_moved`, `fraction`,
+  `by_source`/`by_target`; `estimate_records_moved` sums the moved VPs' records.
+- [x] Tests: **31 unit** (hashing vectors, key spread/colocation/bucketing, placement determinism
+  & balance, map build/fencing/epochs, router refresh monotonicity, migration quantisation) +
+  **5 property tests** (`tests/properties.rs`: owner total & deterministic, VP independent of node
+  count, adding a node moves a **bounded** fraction `< 0.6` of VPs — the contrast with modulo —
+  owner re-picks only when its node leaves, router never rolls back).
+- [x] `make check` green.
+
+**Honesty boundary (M7):** this crate computes and records *intended* replica placement but
+implements **no** replication (no Raft, no log shipping, no quorum — WS8/M8) and **no** distributed
+transactions (deferred, ADR-005). It is not yet wired into `redunt-server`'s request path: the M6
+runtime is single-node (local shard-per-core placement, ADR-008), and VP-based cross-node routing
+needs the transport/control plane that M8/M9 introduce. No benchmark number is claimed — movement
+fractions are asserted as structural properties (Experiment 7 style), not measured throughput.
+
+### F.7 M8 — replication feasibility (`redunt-replica`)
+
+Delivered as a new, self-contained `crates/redunt-replica` library (`replication.md`; `phase-1-roadmap.md`
+WS8). It is a deterministic **log-shipping simulator** plus an encoded consistency/durability
+**contract** — **not** a consensus implementation: Phase 0 must not write a custom Raft
+(`replication.md` §10), so the real protocol is deferred to an established library (OpenRaft /
+`etcd-io/raft`) in the Experiment 8 spike. Dependency-light (only `thiserror` plus the sibling
+`redunt-partition` identity/placement types); performs no IO.
+
+- [x] **Replicated log** (`src/log.rs`): term-stamped entries addressed by a 1-based monotonic
+  index, a **snapshot boundary** (`snapshot_index`/`snapshot_term`) for prefix **compaction**, and
+  a divergent-suffix **truncate** — the per-partition Raft log that *is* the replicated WAL.
+- [x] **Per-partition replica group / log-shipping harness** (`src/group.rs`): an RF-N (default 3)
+  group with leader-based **quorum commit** — [`Commit::Committed`] only once a **majority** acks,
+  otherwise an honest [`Commit::Pending`] (never reported durable); writes must go through the
+  leader (`NotLeader`/`LeaderDown`).
+- [x] **Leader failover** (`src/group.rs` `elect_successor`): models the *outcome* of a Raft
+  election — only the live replica with the most up-to-date log can win (log-up-to-date rule) —
+  without implementing the election algorithm; the committed prefix is never lost.
+- [x] **Snapshot vs incremental catch-up** (`src/group.rs` `catch_up`/`install_snapshot`/
+  `ship_incremental`): a replica whose needed entries were compacted away is caught up by a **full
+  snapshot**, then resumes **incremental** shipping; compaction is rejected beyond the committed
+  index.
+- [x] **Read modes** (`src/read.rs`): `LinearizableLeader` / `LeaderLease` (strongly consistent)
+  and `FollowerRead` with an explicitly **reported lag** (bounded-stale; ADR-006 "never claim
+  freshness you do not have").
+- [x] **Topology-aware placement** (`src/group.rs` `FailureDomain`/`spans_distinct_domains`):
+  replicas carry a failure domain; a single domain cannot take a quorum when they are spread.
+- [x] **Encoded consistency/durability contract** (`src/contract.rs`): `ConsistencyContract`
+  states RF, quorum, tolerated failures, and the explicit non-goals (no cross-partition atomicity,
+  no global consensus group, no leaderless/LWW), tests-asserted rather than merely documented.
+- [x] Tests: **17 unit** (log append/compact/truncate, quorum commit + single-loss durability,
+  below-quorum pending, leader-only writes, failover, snapshot-then-incremental catch-up, follower
+  lag, quorum math, contract text) + **7 integration/property tests** (`tests/quorum.rs`: WS8
+  acceptance 1–5 — survive one replica loss, never commit below quorum, failover preserves the
+  committed prefix, compacted replica catches up by snapshot, partitions never share consensus
+  state, and the Phase-1 contract is bounded).
+- [x] `make check` green.
+
+**Honesty boundary (M8):** this is a **simulator**, not Raft. It does **not** implement
+terms/votes/`RequestVote`, `AppendEntries`-failure semantics, log-conflict resolution, pre-vote, or
+membership change; it does **not** implement distributed transactions (2PC — deferred, ADR-005);
+and it makes **no performance claim** — the quorum-write tax is an Experiment 8 / §12 question.
+The real protocol is to be supplied by an established library; what this crate contributes is the
+validated, documented **contract** that library must satisfy, plus an honest model of the
+data-plane flow (quorum commit, failover outcome, catch-up path, placement spread). Not yet wired
+into `redunt-server`'s request path (that needs M9's control plane + transport).
+
+### F.8 M9 — cluster management (`redunt-cluster`)
+
+Delivered as a new, self-contained `crates/redunt-cluster` library (ADR-007 §3.5;
+`phase-1-roadmap.md` WS9). It is the **control plane**: node membership with failure domains, a
+failure-domain-aware placement/allocator, safe rebalancing over WS7's epoch/fencing map, and a
+metadata catalog. Deterministic, dependency-light (only `thiserror` plus the sibling
+`redunt-partition`), and performs no IO.
+
+- [x] **Node membership with failure domains** (`src/membership.rs`): a `Membership` kept sorted
+  by node id, with `join`/`leave` bumping a membership **epoch** (so a stale view is detectable),
+  duplicate/unknown/last-member rejection, `domain_of`, and `distinct_domains`.
+- [x] **Failure-domain-aware allocator** (`src/allocator.rs`): the **owner** reuses WS7's
+  rendezvous (HRW) selection, but the **replica set** is chosen to **spread across failure
+  domains** — one replica per distinct domain, highest score first, then filled from the
+  remaining highest-score nodes when domains `<` rf; `Allocation::spreads_across_domains` is the
+  WS9 acceptance-2 predicate, and `Allocation::to_map` materialises the placement as an
+  epoch-stamped `PartitionMap` (via the new additive `PartitionMap::from_entries`).
+- [x] **Safe rebalancing** (`src/rebalance.rs`): a join/leave becomes a whole-VP move set
+  (`plan_between`) driven through the ordered lifecycle `Snapshot → CatchUp → EpochBump →
+  Activate → Retire` (ADR-007 §4.1); [`Rebalance::run`] advances every migration and
+  [`ControlPlane::apply`] refuses to install the target map until all are complete, so the epoch
+  bump (also the fencing token) can never precede catch-up; `build_target` bumps the ownership
+  epoch only for VPs whose owner changed.
+- [x] **Control plane** (`src/rebalance.rs` `ControlPlane`): owns membership + the current
+  `PartitionMap` + the allocator; `bootstrap` builds the initial domain-aware map and
+  `view()` hands the data plane an immutable snapshot to cache — the only thing the write path
+  reads (WS9 acceptance 3).
+- [x] **Metadata catalog** (`src/catalog.rs`): a versioned `Catalog` registering tables and
+  projections (names + ids + definition versions), bumped on every mutation.
+- [x] Tests: **16 unit** (membership ordering/epochs/errors, allocation determinism & spread,
+  migration phase ordering, join/leave planning + fencing, catalog versioning) + **7
+  integration/property tests** (`tests/cluster.rs`: WS9 acceptance 1–3 — join migrates safely,
+  leave reassigns, placement spreads across domains, the control plane is off the write path,
+  and proptests for bounded move fraction + min-rf distinct replicas).
+- [x] `make check` green.
+
+**Honesty boundary (M9):** the control plane is **not** itself replicated here — WS9 says its
+state is "replicated via the same Raft machinery" as the data plane, which per `replication.md`
+§10 is the deferred Experiment 8 library spike. This crate provides the control-plane *model*
+(membership, domain-aware placement, the safe migration ordering, the catalog) and the
+immutable-snapshot discipline that keeps it off the write path; it ships **no** bytes,
+implements **no** replication/distributed transactions, and does **no** hotspot auto-splitting.
+A VP whose owner is unchanged but whose replica *set* grew is not an owner migration and is not
+in the plan (growing a replica set is WS8 log shipping, not a fencing event).
+
+### F.9 M10 — operational tooling (`redunt-ops`, `redunt-server` ops surface, `redunt-cli`)
+
+Delivered as a new, dependency-light `crates/redunt-ops` toolkit, an operational surface added to
+`crates/redunt-server`, and a new `crates/redunt-cli` operator binary (`phase-1-roadmap.md` WS10).
+It makes the **single-node** process operable; it is **not** a monitoring backend.
+
+- [x] **Metrics registry with Prometheus exposition** (`redunt-ops/src/metrics.rs`): a small
+  `Registry` of named counters/gauges/histograms over plain atomics (ADR-008: shard-per-core,
+  shared-nothing) that renders the **Prometheus text exposition format** (`text/plain; version=0.0.4`:
+  `# HELP`/`# TYPE`, cumulative `_bucket{le=…}` + `+Inf` + `_sum` + `_count`). Deliberately
+  dependency-free (no `metrics`/`metrics-exporter-prometheus`), so the dependency graph stays
+  empty and the exposition is asserted byte-for-byte.
+- [x] **Health/readiness model** (`redunt-ops/src/health.rs`): a `HealthReport` evaluated from
+  real [`Check`]s (never asserted) with a derived `Ok`/`Degraded` status and `is_ready`.
+- [x] **CRC-checked backup/restore** (`redunt-ops/src/backup.rs`): a streaming
+  (`MAGIC || version || entry*`) container over a data directory; `backup_dir` is deterministic
+  (sorted) and streams 64 KiB chunks with a per-file CRC32; `restore_dir` verifies magic/version/
+  every CRC and rejects unsafe paths (absolute, `..`, root, prefix) — a truncated or corrupted
+  archive is a **hard error**, never a silent partial restore.
+- [x] **Operator inspection renderers** (`redunt-ops/src/inspect.rs`): `render_placement`
+  (per-owner VP counts + contiguous ranges + replica set, summed to `vp_count`) and
+  `render_projection_lag`/`_lags` (lag + a derived `current` flag that is true only when
+  `pending == 0 && failed == 0`).
+- [x] **Runtime ops surface** (`redunt-server/src/observability.rs`, `runtime.rs`, `protocol.rs`,
+  `shard.rs`): the runtime now owns an `Observability` built at boot from **real** recovery state
+  (each shard's summed `RecoveryReport` + measured replay time) and records requests/writes/errors/
+  commits/inserts/latency on the dispatch path; new wire kinds `Ready`/`Metrics`/`Placement`/
+  `ProjectionLag` (with round-trip tests) are answered by the runtime; readiness probes the data
+  directory for writability; `Placement` renders the real table→shard routing; `ProjectionLag`
+  returns an explicit empty list (the single-node runtime maintains no projections).
+- [x] **Operator CLI** (`redunt-cli`): a `redunt` binary + library with `ping`/`health`/`ready`/
+  `metrics`/`placement`/`proj-lag`/`tables` (over the wire, Default server address from
+  `--addr`/`DEV_BIND`/`DEV_PORT`) and local `backup`/`restore` (via `redunt-ops`).
+- [x] Tests: **16 `redunt-ops` unit** (metrics 5, health 3, backup 5, inspect 3) + `redunt-server`
+  ops-surface unit tests + **3 `redunt-cli` integration tests** (`tests/cli.rs`: live-server
+  commands, backup/restore round-trip, parse routing).
+- [x] `make check` green.
+- [x] **WS10 acceptance:** (1) the §8 recovery quantities this process actually measures are
+  emitted and scrapeable (`redunt_recovery_*`); (2) health/readiness reflect real state (data-dir
+  probe → `Ready`); (3) an operator can inspect projection lag and partition placement; (4)
+  backup/restore is verified by a test.
+- [ ] **Deferred (WS10 honesty boundary):** `tracing` structured logs (config already supports the
+  knobs; only the wire/metrics/health surface is wired); the `metrics`/`metrics-exporter-prometheus`
+  ecosystem (a self-contained registry is used instead); §8 `wal_bytes_replayed`/`frames_replayed`/
+  `checkpoint_lsn` are **not** emitted (the current WAL replay API does not expose them — nothing is
+  invented); cluster-wide placement/lag history, retention, alerting, and dashboards; and the
+  benchmark report remains the existing `results.md`/`conclusions.md` with their documented
+  pending cells (no number is fabricated).
+
+Then the later milestones:
+
+- [x] `redunt-tx`: WAL + transactions (snapshot isolation) — **M3**
+- [x] `redunt-projection` (durable catalog, declarations, backfill, incremental maintenance) — **M4**
+- [x] `redunt-query` (filter + sort + aggregate + query-backed field execution) — **M5**
+  (query-backed `QUERY MIMIC` fields implemented, not deferred — see F.4)
+- [x] `redunt-server` (single-node process: wire protocol + shard-per-core runtime) — **M6**
+- [x] `redunt-partition` (virtual partitions, rendezvous placement, epoch-stamped map + fencing, migration simulator) — **M7**
+- [x] `redunt-replica` (per-partition log-shipping harness: quorum commit, failover, catch-up) + encoded consistency/durability contract — **M8** (established-Raft-library integration is the deferred Experiment 8 spike, per `replication.md` §10)
+- [x] `redunt-cluster` (control plane: membership + failure domains, domain-aware allocator, safe rebalancing lifecycle, metadata catalog) — **M9**
+- [x] Operational tooling: `redunt-ops` (metrics/Prometheus, health, backup/restore, inspection), the `redunt-server` ops surface (metrics/health/readiness/placement/projection-lag), and `redunt-cli` — **M10** (see F.9)
+
+## G. Repository hygiene
+
+- [x] `README.md`
+- [x] `TASKS.md`
+- [x] `.checkpoint.md`
+- [x] `.gitignore`
+- [x] `Makefile` (dev/kill/check contract)
+- [x] Single working branch `d3twork/211a5165-redunt-db` + one pull request (**PR #3**); all
+  milestone commits are pushed to that same branch. `main` is the only other branch.
+- [x] GitHub Actions workflow `.github/workflows/ci.yml` — runs `make check` on every pull
+  request and push to `main`.
+- [x] **Deterministic quality gate** — `make check` runs `scripts/quality-gate.sh`, a single
+  gate (identical locally and in CI, so they cannot drift) that enforces:
+  - **Determinism** — the active `rustc` must equal the pinned `rust-toolchain.toml` channel,
+    and `Cargo.lock` must be present and in sync (`cargo metadata --locked`); all cargo
+    invocations use `--locked`; `rustfmt.toml` + `clippy.toml` (`msrv = "1.92"`) pin the
+    formatter and linter configuration.
+  - **Formatting** — `cargo fmt --all -- --check`.
+  - **Linting** — `cargo clippy --all-targets --all-features -D warnings`.
+  - **Docs** — `RUSTDOCFLAGS="-D warnings" cargo doc` (broken/ambiguous intra-doc links fail).
+  - **Build + test** — `cargo build --workspace --all-features` + `cargo test --all-features`.
+  - **Duplicate-code detection** — `jscpd` (version-pinned) over `crates/` (`.jscpd.json`,
+    `minTokens = 50`, `threshold = 3`); the gate fails when duplication exceeds the threshold.
+- [x] Competitive-research re-validation reports
+  (`docs/plans/reports/phase0-competitive-reassessment.md`,
+  `docs/plans/reports/phase0-proposal-challenges.md`) committed; REC-1 + REC-9 implemented.
+- [x] Commit the §3.8 deep-research notes + `feature-analysis-matrix.md`; update `.checkpoint.md`/`TASKS.md` to record the piece-by-piece analysis.
+- [x] Reorganize `docs/` into two tiers — `docs/inspirations/` (reference research) + `docs/plans/` (our architecture/decisions/experiments/benchmarks) — via `git mv`, and rewrite all relative links (0 broken).
+- [x] `docs/plans/README.md` — plans index + master plan mapping `PLAN.md` §17 deliverables A–F to documents.

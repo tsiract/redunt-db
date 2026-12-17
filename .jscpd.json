@@ -1,0 +1,12 @@
+{
+  "$schema": "https://raw.githubusercontent.com/kucherenko/jscpd/master/packages/jscpd/schema.json",
+  "path": ["crates"],
+  "format": ["rust"],
+  "minTokens": 50,
+  "threshold": 3,
+  "reporters": ["console", "json"],
+  "output": "target/jscpd",
+  "absolute": true,
+  "gitignore": true,
+  "ignore": ["**/target/**", "**/*.lock"]
+}

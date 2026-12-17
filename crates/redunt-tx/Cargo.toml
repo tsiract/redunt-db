@@ -1,0 +1,26 @@
+[package]
+name = "redunt-tx"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ReduntDB single-node transactions: MVCC snapshot chains + write-ahead log + optimistic concurrency control (ADR-005)."
+publish = false
+
+[dependencies]
+redunt-core = { path = "../redunt-core" }
+redunt-storage = { path = "../redunt-storage" }
+crc32fast = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[features]
+default = []
+# Test-only crash-injection points used by the fault-injection recovery harness
+# (`PLAN.md` §11 Exp.3; `recovery.md` §12). OFF by default so production commits
+# never read it; enabled by `cargo test --all-features` / `cargo clippy
+# --all-features` in `make check`. When a crash point is not configured the
+# hook is an inlined no-op.
+fault-inject = []

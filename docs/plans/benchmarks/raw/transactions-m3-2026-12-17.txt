@@ -1,0 +1,131 @@
+[1m[92m   Compiling[0m proc-macro2 v1.0.107
+[1m[92m   Compiling[0m quote v1.0.47
+[1m[92m   Compiling[0m unicode-ident v1.0.27
+[1m[92m   Compiling[0m cfg-if v1.0.5
+[1m[92m   Compiling[0m libc v0.2.191
+[1m[92m   Compiling[0m syn v2.0.119
+[1m[92m   Compiling[0m syn v3.0.10
+[1m[92m   Compiling[0m getrandom v0.4.4
+[1m[92m   Compiling[0m once_cell v1.21.4
+[1m[92m   Compiling[0m serde_core v1.0.230
+[1m[92m   Compiling[0m zerocopy v0.8.66
+[1m[92m   Compiling[0m zerocopy-derive v0.8.66
+[1m[92m   Compiling[0m zmij v1.0.23
+[1m[92m   Compiling[0m serde_json v1.0.157
+[1m[92m   Compiling[0m itoa v1.0.19
+[1m[92m   Compiling[0m memchr v2.8.4
+[1m[92m   Compiling[0m version_check v0.9.5
+[1m[92m   Compiling[0m ahash v0.8.17
+[1m[92m   Compiling[0m thiserror v2.0.21
+[1m[92m   Compiling[0m crossbeam-utils v0.8.23
+[1m[92m   Compiling[0m crc32fast v1.5.6
+[1m[92m   Compiling[0m thiserror-impl v2.0.21
+[1m[92m   Compiling[0m rustix v1.1.6
+[1m[92m   Compiling[0m redb v2.6.4
+[1m[92m   Compiling[0m bitflags v2.13.2
+[1m[92m   Compiling[0m uuid v1.29.3
+[1m[92m   Compiling[0m linux-raw-sys v0.12.1
+[1m[92m   Compiling[0m serde v1.0.230
+[1m[92m   Compiling[0m crossbeam-epoch v0.9.21
+[1m[92m   Compiling[0m redunt-core v0.0.0 (/workspace/crates/redunt-core)
+[1m[92m   Compiling[0m hashbrown v0.14.5
+[1m[92m   Compiling[0m path-dedot v3.1.1
+[1m[92m   Compiling[0m serde_derive v1.0.230
+[1m[92m   Compiling[0m smallvec v1.16.6
+[1m[92m   Compiling[0m parking_lot_core v0.9.12
+[1m[92m   Compiling[0m compare v0.0.6
+[1m[92m   Compiling[0m fastrand v2.5.0
+[1m[92m   Compiling[0m autocfg v1.5.2
+[1m[92m   Compiling[0m vcpkg v0.2.15
+[1m[92m   Compiling[0m pkg-config v0.3.34
+[1m[92m   Compiling[0m libsqlite3-sys v0.30.1
+[1m[92m   Compiling[0m num-traits v0.2.19
+[1m[92m   Compiling[0m tempfile v3.27.0
+[1m[92m   Compiling[0m interval-heap v0.0.5
+[1m[92m   Compiling[0m path-absolutize v3.1.1
+[1m[92m   Compiling[0m half v2.7.1
+[1m[92m   Compiling[0m byteorder v1.5.1
+[1m[92m   Compiling[0m byteview v0.6.1
+[1m[92m   Compiling[0m log v0.4.35
+[1m[92m   Compiling[0m either v1.19.0
+[1m[92m   Compiling[0m scopeguard v1.2.0
+[1m[92m   Compiling[0m anstyle v1.0.15
+[1m[92m   Compiling[0m equivalent v1.0.3
+[1m[92m   Compiling[0m xxhash-rust v0.8.21
+[1m[92m   Compiling[0m clap_lex v1.1.2
+[1m[92m   Compiling[0m hashbrown v0.16.1
+[1m[92m   Compiling[0m ciborium-io v0.2.2
+[1m[92m   Compiling[0m regex-syntax v0.8.12
+[1m[92m   Compiling[0m varint-rs v2.2.1
+[1m[92m   Compiling[0m rustc-hash v2.1.5
+[1m[92m   Compiling[0m value-log v1.9.0
+[1m[92m   Compiling[0m regex-automata v0.4.19
+[1m[92m   Compiling[0m redunt-storage v0.0.0 (/workspace/crates/redunt-storage)
+[1m[92m   Compiling[0m enum_dispatch v0.3.13
+[1m[92m   Compiling[0m ciborium-ll v0.2.2
+[1m[92m   Compiling[0m quick_cache v0.6.24
+[1m[92m   Compiling[0m clap_builder v4.6.10
+[1m[92m   Compiling[0m lock_api v0.4.14
+[1m[92m   Compiling[0m itertools v0.10.5
+[1m[92m   Compiling[0m crossbeam-skiplist v0.1.3
+[1m[92m   Compiling[0m same-file v1.0.6
+[1m[92m   Compiling[0m lz4_flex v0.11.7
+[1m[92m   Compiling[0m cast v0.3.0
+[1m[92m   Compiling[0m self_cell v1.3.0
+[1m[92m   Compiling[0m double-ended-peekable v0.1.0
+[1m[92m   Compiling[0m guardian v1.3.0
+[1m[92m   Compiling[0m lsm-tree v2.10.4
+[1m[92m   Compiling[0m criterion-plot v0.5.0
+[1m[92m   Compiling[0m walkdir v2.5.1
+[1m[92m   Compiling[0m dashmap v6.2.1
+[1m[92m   Compiling[0m clap v4.6.10
+[1m[92m   Compiling[0m ciborium v0.2.2
+[1m[92m   Compiling[0m regex v1.13.2
+[1m[92m   Compiling[0m redunt-tx v0.0.0 (/workspace/crates/redunt-tx)
+[1m[92m   Compiling[0m redunt-index v0.0.0 (/workspace/crates/redunt-index)
+[1m[92m   Compiling[0m tinytemplate v1.2.1
+[1m[92m   Compiling[0m hashlink v0.9.1
+[1m[92m   Compiling[0m is-terminal v0.4.17
+[1m[92m   Compiling[0m fallible-iterator v0.3.0
+[1m[92m   Compiling[0m std-semaphore v0.1.0
+[1m[92m   Compiling[0m oorandom v11.1.5
+[1m[92m   Compiling[0m fallible-streaming-iterator v0.1.9
+[1m[92m   Compiling[0m anes v0.1.6
+[1m[92m   Compiling[0m criterion v0.5.1
+[1m[92m   Compiling[0m rusqlite v0.32.1
+[1m[92m   Compiling[0m fjall v2.11.2
+[1m[92m   Compiling[0m redunt-bench v0.0.0 (/workspace/crates/redunt-bench)
+[1m[92m    Finished[0m `bench` profile [optimized] target(s) in 1m 21s
+[1m[92m     Running[0m benches/transactions.rs (target/release/deps/transactions-ed828f2d77e0dda5)
+
+================================================================
+ transactions — percentile pass (M3 Step 7)
+================================================================
+env-id            : (see environment.md; M3 run)
+commit            : see commit hash of this run
+host              : host=all-in-one-16-vci-djj8j; os="Ubuntu 24.04.5 LTS"; cpu="Intel(R) Xeon(R) Platinum 8457C"; logical_cores=2; arch=x86_64
+memory (VmRSS)    : start 1300 KiB -> end 10484 KiB (delta 9184 KiB)
+phase 0.2 baseline: redb insert_single p50 = 3077.3 us, 357 ops/s (env-phase0-2026-12-17-a)
+
+workload               engine         n     p50_us     p90_us     p95_us     p99_us    throughput unit       notes
+------------------------------------------------------------------------------------------------------------------------------------------------------
+begin_commit_empty     memory    200000       0.05       0.06       0.06       0.06      18513352 tx/s       begin + commit of a read-only (empty) tx; no WAL write, no fsync
+single_record_tx       memory       100     627.53     715.86     758.14     819.70          1552 tx/s       one WAL commit frame + one fsync per tx; engine adds no extra fsync
+single_record_tx       redb         100     923.22    1139.13    1344.96    1405.81          1034 tx/s       two durability barriers per tx: WAL fsync + redb commit fsync
+multi_record_tx_k10    memory       100     662.30     732.45     782.48     803.71          1475 tx/s       10 inserts in one atomic tx; one WAL sync per tx (amortised over 10 records)
+batch_commit           memory     10000          -          -          -          -        352791 rows/s     10000 records in one atomic tx; a single WAL sync for the whole batch
+snapshot_read          memory     50000       0.41       0.45       0.47       0.54       2368808 reads/s    single bounded range scan of the MVCC chain (ADR-009 key order)
+concurrent_readers_t4  memory     80000       0.80       0.86       0.88       0.94        696979 reads/s    4 threads x 20000 snapshot reads; readers take no lock
+concurrent_writers_t4  memory       100     632.94     928.16    1130.79   37011.82           565 tx/s       4 threads x 25 disjoint single-record commits; commits serialise on the commit critical section + WAL fsync
+mixed_reads            memory     40000       0.79       0.84       0.86       0.91       1257654 reads/s    2 readers x 20000 while 2 writers commit
+mixed_writes           memory        50     633.83     871.09    1439.55   18573.41           930 tx/s       2 writers x 25 commits against concurrent readers
+wal_append_only        wal      1119872          -          -          -          -      69812538 bytes/s    10000 frames appended, no fsync (serialise + write path only)
+wal_sync_once          wal            1          -          -          -          -           378 syncs/s    one durability barrier over 1119872 appended bytes
+wal_commit_sync        wal        10000    2206.68    2211.77    2217.78    2642.87           457 commits/s  per-tx append + fsync; this is the durability overhead a commit pays
+recovery               memory      1000          -          -          -          -       2470734 records/s  replay 1000 versions from a 83980-byte WAL; committed_txs=1, discarded=0
+recovery               memory      5000          -          -          -          -       2348574 records/s  replay 5000 versions from a 419980-byte WAL; committed_txs=1, discarded=0
+recovery               memory     20000          -          -          -          -       1373145 records/s  replay 20000 versions from a 1691788-byte WAL; committed_txs=1, discarded=0
+------------------------------------------------------------------------------------------------------------------------------------------------------
+notes: 'memory' isolates ReduntDB's own cost (WAL sync + MVCC) and is NOT a durable engine.
+notes: percentiles are nearest-rank over raw per-operation samples (redunt_bench::stats).
+

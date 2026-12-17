@@ -1,0 +1,4 @@
+# Clippy configuration, pinned for deterministic linting.
+# `msrv` is kept equal to the pinned toolchain (rust-toolchain.toml) so clippy
+# never suggests APIs the project's minimum supported Rust version cannot use.
+msrv = "1.92"

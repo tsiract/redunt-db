@@ -1,0 +1,13 @@
+[package]
+name = "redunt-partition"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ReduntDB distributed partitioning (WS7/M7): fixed virtual partitions, rendezvous (HRW) placement, an epoch-stamped partition map with ownership fencing, colocation/bucketing, and a local migration simulator (ADR-007)."
+
+[dependencies]
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

@@ -1,0 +1,16 @@
+[package]
+name = "redunt-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ReduntDB core vocabulary: record IDs, typed values, schema, and the compact binary record codec (ADR-002/ADR-003)."
+
+[dependencies]
+uuid = { workspace = true }
+crc32fast = { workspace = true }
+thiserror = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

@@ -1,0 +1,459 @@
+//! The single-node shard-per-core runtime (WS6/M6).
+//!
+//! Composed exactly as ADR-008 prescribes — **shard-per-core, shared-nothing**:
+//!
+//! - One fixed set of shard threads. Each shard owns its storage engine and the
+//!   transaction managers of the tables routed to it; no shard touches another
+//!   shard's state.
+//! - A request for a table is routed to its owner shard (a pure function of the
+//!   table name) and answered synchronously. Storage operations are never handed
+//!   to an async runtime: the only threads are the shard workers and one thread
+//!   per client connection. Backpressure between a client and a shard is a
+//!   bounded channel, not an unbounded queue.
+//! - Ping/Health/table-listing are answered by the runtime itself (they span all
+//!   shards); every per-table request is routed.
+
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::Arc;
+use std::thread;
+use std::time::Instant;
+
+use redunt_tx::RecoveryReport;
+
+use crate::config::ServerConfig;
+use crate::observability::Observability;
+use crate::protocol::{read_request, write_response, ErrorCode, HealthInfo, Request, Response};
+use crate::shard::{accumulate_recovery, shard_for, Shard};
+
+/// One unit of work sent to a shard thread, with the channel it must reply on.
+type Job = (Request, SyncSender<Response>);
+
+/// The single-node runtime: a fixed set of shard threads plus process-wide state.
+struct Runtime {
+    /// One bounded inbox per shard; a full inbox blocks the producer (ADR-008).
+    shards: Vec<SyncSender<Job>>,
+    /// The number of shards (used to route a table to its owner).
+    shard_count: usize,
+    /// The data directory (used for the readiness writability check).
+    data_dir: PathBuf,
+    /// Process metrics + health (WS10/M10).
+    observability: Observability,
+    /// Process start, for uptime reporting.
+    start: Instant,
+}
+
+impl Runtime {
+    /// Open every shard and spawn its worker thread.
+    fn boot(config: &ServerConfig) -> Result<Self, Box<dyn std::error::Error>> {
+        let recovery_start = Instant::now();
+        let mut shards = Vec::with_capacity(config.shards);
+        let mut recovery = RecoveryReport::default();
+        for index in 0..config.shards {
+            let mut shard = Shard::open(&config.data_dir, index, config.limits)?;
+            // Capture what WAL replay actually did before the shard is moved to
+            // its worker thread, so the process's recovery metrics are real.
+            accumulate_recovery(&mut recovery, &shard.recovery());
+            let (tx, rx) = sync_channel::<Job>(config.queue_depth);
+            thread::Builder::new()
+                .name(format!("redunt-shard-{index}"))
+                .spawn(move || {
+                    // The shard executes requests one at a time on this thread.
+                    while let Ok((req, reply)) = rx.recv() {
+                        let resp = shard.handle(req);
+                        // A dropped reply just means the client hung up; the
+                        // shard keeps serving its other clients.
+                        let _ = reply.send(resp);
+                    }
+                })?;
+            shards.push(tx);
+        }
+        let observability = Observability::new(config.shards, &recovery, recovery_start.elapsed());
+        Ok(Runtime {
+            shards,
+            shard_count: config.shards,
+            data_dir: config.data_dir.clone(),
+            observability,
+            start: Instant::now(),
+        })
+    }
+
+    /// Answer one request. Runtime-wide and operational requests are served
+    /// here; every per-table request is routed to its owner shard.
+    fn dispatch(&self, req: Request) -> Response {
+        let started = Instant::now();
+        // Publish the current uptime so a Metrics scrape reflects this instant.
+        self.observability.set_uptime(self.start.elapsed());
+        let (resp, is_write, is_error) = match req {
+            Request::Ping => (Response::Pong, false, false),
+            Request::Health => (Response::Health(self.health()), false, false),
+            Request::ListTables => (Response::Tables(self.list_tables()), false, false),
+            Request::Ready => (Response::Ready(self.readiness()), false, false),
+            Request::Metrics => (Response::Metrics(self.observability.render()), false, false),
+            Request::Placement => (Response::Placement(self.placement()), false, false),
+            Request::ProjectionLag => {
+                // A single-node runtime maintains no projections, so this is an
+                // explicit empty list — never fabricated entries.
+                (Response::ProjectionLag(Vec::new()), false, false)
+            }
+            req => {
+                let is_write = is_write(&req);
+                let resp = self.route(req);
+                let is_error = matches!(resp, Response::Error { .. });
+                if is_write && !is_error {
+                    self.observability.record_commit();
+                    if let Response::Inserted(ids) = &resp {
+                        self.observability.record_inserted(ids.len() as u64);
+                    }
+                }
+                (resp, is_write, is_error)
+            }
+        };
+        self.observability
+            .record_request(is_write, is_error, started.elapsed());
+        resp
+    }
+
+    /// Route a per-table request to the shard that owns its table.
+    fn route(&self, req: Request) -> Response {
+        let index = match route_table(&req) {
+            Some(name) => shard_for(name, self.shard_count),
+            None => {
+                return Response::Error {
+                    code: ErrorCode::BadRequest as u16,
+                    message: "request has no target table".into(),
+                };
+            }
+        };
+        self.send_to_shard(index, req)
+    }
+
+    /// Send `req` to shard `index` and block for its reply.
+    fn send_to_shard(&self, index: usize, req: Request) -> Response {
+        let (tx, rx) = sync_channel::<Response>(1);
+        if self.shards[index].send((req, tx)).is_err() {
+            return Response::Error {
+                code: ErrorCode::Internal as u16,
+                message: "shard thread has stopped".into(),
+            };
+        }
+        rx.recv().unwrap_or(Response::Error {
+            code: ErrorCode::Internal as u16,
+            message: "shard dropped the reply".into(),
+        })
+    }
+
+    /// The union of every shard's table names (sorted, deduplicated).
+    fn list_tables(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        for index in 0..self.shards.len() {
+            if let Response::Tables(mut shard_names) =
+                self.send_to_shard(index, Request::ListTables)
+            {
+                names.append(&mut shard_names);
+            }
+        }
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// A runtime-wide health snapshot.
+    fn health(&self) -> HealthInfo {
+        HealthInfo {
+            status: "ok".into(),
+            shards: self.shard_count,
+            uptime_ms: self.start.elapsed().as_millis() as u64,
+            commits: self.observability.commits(),
+        }
+    }
+
+    /// Evaluate readiness from real checks: the process is ready only when it
+    /// has shards and its data directory is writable. The check is performed
+    /// now, not asserted.
+    fn readiness(&self) -> bool {
+        let (writable, detail) = self.data_dir_status();
+        self.observability
+            .readiness(self.shard_count, writable, &detail)
+            .is_ready()
+    }
+
+    /// Probe the data directory by writing and removing a small file.
+    fn data_dir_status(&self) -> (bool, String) {
+        let probe = self.data_dir.join(".redunt-readiness-probe");
+        match std::fs::write(&probe, b"ok") {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&probe);
+                (true, format!("{} writable", self.data_dir.display()))
+            }
+            Err(err) => (
+                false,
+                format!("{} not writable: {err}", self.data_dir.display()),
+            ),
+        }
+    }
+
+    /// The single-node table → shard placement, rendered for an operator. Every
+    /// table name (across shards) is listed with the shard that owns it, so the
+    /// output reflects the runtime's real routing, not an assumption.
+    fn placement(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = format!("shards: {}\n", self.shard_count);
+        let mut names = self.list_tables();
+        names.sort();
+        for name in names {
+            let index = shard_for(&name, self.shard_count);
+            let _ = writeln!(out, "table {name} -> shard {index}");
+        }
+        out
+    }
+}
+
+/// The table a request targets, if any (`None` for runtime-wide requests).
+fn route_table(req: &Request) -> Option<&str> {
+    match req {
+        Request::CreateTable { name } => Some(name),
+        Request::Insert { table, .. }
+        | Request::Get { table, .. }
+        | Request::Update { table, .. }
+        | Request::Delete { table, .. }
+        | Request::Query { table, .. } => Some(table),
+        Request::Ping
+        | Request::Health
+        | Request::ListTables
+        | Request::Ready
+        | Request::Metrics
+        | Request::Placement
+        | Request::ProjectionLag => None,
+    }
+}
+
+/// Whether a request mutates state (used for the health commit counter).
+fn is_write(req: &Request) -> bool {
+    matches!(
+        req,
+        Request::CreateTable { .. }
+            | Request::Insert { .. }
+            | Request::Update { .. }
+            | Request::Delete { .. }
+    )
+}
+
+/// Serve one client connection: read frames, dispatch, write replies, until the
+/// peer closes or a framing error ends the conversation.
+fn serve_connection(mut stream: TcpStream, runtime: Arc<Runtime>) {
+    // A clean EOF, a truncated frame, or a failed write all end the conversation.
+    while let Ok(Some(req)) = read_request(&mut stream) {
+        let resp = runtime.dispatch(req);
+        if write_response(&mut stream, &resp).is_err() {
+            break;
+        }
+    }
+}
+
+/// A bound single-node server: a runtime plus its listening socket, ready to
+/// [`Server::run`]. Splitting "bind" from "run" lets a caller (or a test) learn
+/// the actual address before the accept loop begins.
+pub struct Server {
+    runtime: Arc<Runtime>,
+    listener: TcpListener,
+}
+
+impl Server {
+    /// Open every shard and bind the wire listener. Opens the data directory's
+    /// shards first so a startup failure is reported before we advertise a port.
+    pub fn bind(config: &ServerConfig) -> Result<Self, Box<dyn std::error::Error>> {
+        let runtime = Arc::new(Runtime::boot(config)?);
+        let listener = TcpListener::bind(config.bind)?;
+        Ok(Server { runtime, listener })
+    }
+
+    /// The address the wire listener is bound to.
+    pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.listener.local_addr()
+    }
+
+    /// Run the accept loop until the process is terminated. One thread per
+    /// connection keeps the wire loop synchronous; a storage operation is never
+    /// deferred to an async task (ADR-008).
+    pub fn run(self) -> std::io::Result<()> {
+        let Server { runtime, listener } = self;
+        for incoming in listener.incoming() {
+            match incoming {
+                Ok(stream) => {
+                    let runtime = Arc::clone(&runtime);
+                    let _ = thread::Builder::new()
+                        .name("redunt-conn".into())
+                        .spawn(move || serve_connection(stream, runtime));
+                }
+                Err(err) => eprintln!("[redunt-server] accept error: {err}"),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Bind and serve a single-node database, blocking until the process ends.
+pub fn serve(config: ServerConfig) -> Result<(), Box<dyn std::error::Error>> {
+    let server = Server::bind(&config)?;
+    let addr = server.local_addr()?;
+    println!(
+        "[redunt-server] ReduntDB single-node ready (pid {}).",
+        std::process::id()
+    );
+    println!(
+        "[redunt-server] listening on {} (wire v{}), {} shard(s), data dir {}",
+        addr,
+        crate::protocol::WIRE_VERSION,
+        config.shards,
+        config.data_dir.display()
+    );
+    server.run()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{CmpOp, WireCmp, WireSort};
+    use redunt_core::schema::ColumnId;
+    use redunt_core::{RecordId, Value};
+
+    fn runtime(dir: &std::path::Path, shards: usize) -> Runtime {
+        let cfg = ServerConfig::new("127.0.0.1:0".parse().unwrap(), dir.to_path_buf(), shards, 8)
+            .unwrap();
+        Runtime::boot(&cfg).unwrap()
+    }
+
+    #[test]
+    fn end_to_end_routing_and_queries() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let rt = runtime(tmp.path(), 4);
+
+        assert_eq!(rt.dispatch(Request::Ping), Response::Pong);
+        assert!(matches!(
+            rt.dispatch(Request::CreateTable {
+                name: "users".into()
+            }),
+            Response::TableCreated { .. }
+        ));
+
+        let inserted = rt.dispatch(Request::Insert {
+            table: "users".into(),
+            records: vec![
+                vec![(ColumnId(2), Value::Int(30))],
+                vec![(ColumnId(2), Value::Int(41))],
+            ],
+        });
+        let ids = match inserted {
+            Response::Inserted(ids) => ids,
+            other => panic!("expected Inserted, got {other:?}"),
+        };
+        assert_eq!(ids.len(), 2);
+
+        let got = rt.dispatch(Request::Get {
+            table: "users".into(),
+            id: ids[0],
+        });
+        match got {
+            Response::Record(Some(r)) => {
+                assert_eq!(r.fields, vec![(ColumnId(2), Value::Int(30))]);
+            }
+            other => panic!("expected record, got {other:?}"),
+        }
+
+        // A predicate + sort + limit over the wire.
+        let page = rt.dispatch(Request::Query {
+            table: "users".into(),
+            predicate: vec![WireCmp {
+                column: ColumnId(2),
+                op: CmpOp::Gt,
+                value: Some(Value::Int(35)),
+            }],
+            sort: vec![WireSort {
+                column: ColumnId(2),
+                ascending: true,
+            }],
+            limit: Some(10),
+            cursor: None,
+        });
+        match page {
+            Response::Page(p) => assert_eq!(p.rows.len(), 1),
+            other => panic!("expected page, got {other:?}"),
+        }
+
+        match rt.dispatch(Request::Health) {
+            Response::Health(h) => {
+                assert_eq!(h.shards, 4);
+                // CreateTable + Insert are the two mutating requests so far.
+                assert_eq!(h.commits, 2);
+            }
+            other => panic!("expected health, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn list_tables_aggregates_across_shards() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let rt = runtime(tmp.path(), 4);
+        for name in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+            let _ = rt.dispatch(Request::CreateTable { name: name.into() });
+        }
+        match rt.dispatch(Request::ListTables) {
+            Response::Tables(names) => assert_eq!(names.len(), 8),
+            other => panic!("expected tables, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn operational_endpoints_reflect_real_state() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let rt = runtime(tmp.path(), 2);
+
+        // Readiness is evaluated from a real data-dir probe → ready.
+        assert_eq!(rt.dispatch(Request::Ready), Response::Ready(true));
+
+        let _ = rt.dispatch(Request::CreateTable {
+            name: "users".into(),
+        });
+
+        match rt.dispatch(Request::Placement) {
+            Response::Placement(text) => {
+                assert!(text.contains("shards: 2"));
+                assert!(text.contains("table users -> shard"));
+            }
+            other => panic!("expected placement, got {other:?}"),
+        }
+
+        match rt.dispatch(Request::ProjectionLag) {
+            Response::ProjectionLag(lags) => assert!(lags.is_empty()),
+            other => panic!("expected projection lag, got {other:?}"),
+        }
+
+        match rt.dispatch(Request::Metrics) {
+            Response::Metrics(text) => {
+                assert!(text.contains("redunt_requests_total"));
+                assert!(text.contains("redunt_shards 2"));
+            }
+            other => panic!("expected metrics, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn routing_and_write_helpers() {
+        assert!(is_write(&Request::Insert {
+            table: "t".into(),
+            records: vec![]
+        }));
+        assert!(!is_write(&Request::Get {
+            table: "t".into(),
+            id: RecordId::new_v7()
+        }));
+        assert_eq!(
+            route_table(&Request::CreateTable { name: "t".into() }),
+            Some("t")
+        );
+        assert_eq!(route_table(&Request::Ping), None);
+    }
+}

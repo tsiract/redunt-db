@@ -192,9 +192,10 @@ pub mod tiers {
 ///
 /// Every `harness = false` bench uses the same row model and table renderer so
 /// runs are directly comparable and the rendering lives in one place (not
-/// copy-pasted per bench). A bench builds [`Row`]s with [`lat_row`] (per-op
-/// percentiles) or [`batch_row`] (a single timed batch), then renders them with
-/// [`print_report`].
+/// copy-pasted per bench). A bench builds [`Row`](report::Row)s with
+/// [`lat_row`](report::lat_row) (per-op percentiles) or
+/// [`batch_row`](report::batch_row) (a single timed batch), then renders them with
+/// [`print_report`](report::print_report).
 pub mod report {
     use crate::stats::Latency;
 

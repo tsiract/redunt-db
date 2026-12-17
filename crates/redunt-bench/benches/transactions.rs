@@ -37,7 +37,7 @@
 use std::path::Path;
 use std::thread;
 
-use redunt_bench::report::{batch_row, lat_row, print_report, rss_kib, Report};
+use redunt_bench::report::{batch_row, lat_row, print_report, rss_kib, Report, Row};
 use redunt_bench::stats::{time_ns, Latency};
 use redunt_core::schema::ColumnId;
 use redunt_core::{RecordId, Value};

@@ -9,6 +9,8 @@ use std::path::PathBuf;
 
 use redunt_query::QueryLimits;
 
+use crate::logging::LoggingConfig;
+
 /// Runtime and wire configuration for one single-node `redunt-server` process.
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
@@ -23,6 +25,9 @@ pub struct ServerConfig {
     pub queue_depth: usize,
     /// Per-query resource ceilings handed to the query executor.
     pub limits: QueryLimits,
+    /// Structured-logging configuration (`REDUNT_LOG`/`RUST_LOG` +
+    /// `REDUNT_LOG_FORMAT`). Used by [`crate::logging::init`] at startup.
+    pub logging: LoggingConfig,
 }
 
 /// The default wire port.
@@ -58,7 +63,10 @@ impl ServerConfig {
             Ok(raw) => raw.parse().map_err(|_| ConfigError::QueueDepth(raw))?,
             Err(_) => DEFAULT_QUEUE_DEPTH,
         };
-        Self::new(bind, data_dir, shards, queue_depth)
+        let logging = LoggingConfig::from_env().map_err(|e| ConfigError::Logging(e.to_string()))?;
+        let mut config = Self::new(bind, data_dir, shards, queue_depth)?;
+        config.logging = logging;
+        Ok(config)
     }
 
     /// Construct and validate a config.
@@ -80,6 +88,7 @@ impl ServerConfig {
             shards,
             queue_depth,
             limits: QueryLimits::default(),
+            logging: LoggingConfig::default(),
         })
     }
 }
@@ -102,6 +111,9 @@ pub enum ConfigError {
     /// A queue depth of zero would deadlock every producer.
     #[error("queue depth must be >= 1")]
     ZeroQueueDepth,
+    /// The logging configuration was invalid.
+    #[error("invalid logging configuration: {0}")]
+    Logging(String),
 }
 
 /// One shard per available core, capped so a tiny container does not spawn dozens

@@ -17,6 +17,7 @@
 //! provide them.
 
 pub mod config;
+pub mod logging;
 pub mod observability;
 pub mod protocol;
 pub mod runtime;

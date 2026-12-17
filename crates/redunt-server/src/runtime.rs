@@ -21,6 +21,7 @@ use std::thread;
 use std::time::Instant;
 
 use redunt_tx::RecoveryReport;
+use tracing::{debug, info, warn};
 
 use crate::config::ServerConfig;
 use crate::observability::Observability;
@@ -50,13 +51,31 @@ impl Runtime {
     /// Open every shard and spawn its worker thread.
     fn boot(config: &ServerConfig) -> Result<Self, Box<dyn std::error::Error>> {
         let recovery_start = Instant::now();
+        info!(
+            shards = config.shards,
+            queue_depth = config.queue_depth,
+            data_dir = %config.data_dir.display(),
+            "opening shards"
+        );
         let mut shards = Vec::with_capacity(config.shards);
         let mut recovery = RecoveryReport::default();
         for index in 0..config.shards {
             let mut shard = Shard::open(&config.data_dir, index, config.limits)?;
             // Capture what WAL replay actually did before the shard is moved to
             // its worker thread, so the process's recovery metrics are real.
-            accumulate_recovery(&mut recovery, &shard.recovery());
+            let shard_recovery = shard.recovery();
+            accumulate_recovery(&mut recovery, &shard_recovery);
+            debug!(
+                shard = index,
+                committed_txs = shard_recovery.committed_txs,
+                discarded_txs = shard_recovery.discarded_txs,
+                records_replayed = shard_recovery.replayed_records,
+                wal_bytes_replayed = shard_recovery.wal_bytes_replayed,
+                frames_replayed = shard_recovery.frames_replayed,
+                checkpoint_lsn = shard_recovery.checkpoint_lsn,
+                truncated_bytes = shard_recovery.truncated_bytes,
+                "shard opened; WAL replayed"
+            );
             let (tx, rx) = sync_channel::<Job>(config.queue_depth);
             thread::Builder::new()
                 .name(format!("redunt-shard-{index}"))
@@ -72,6 +91,17 @@ impl Runtime {
             shards.push(tx);
         }
         let observability = Observability::new(config.shards, &recovery, recovery_start.elapsed());
+        info!(
+            shards = config.shards,
+            elapsed_ms = recovery_start.elapsed().as_millis() as u64,
+            committed_txs = recovery.committed_txs,
+            discarded_txs = recovery.discarded_txs,
+            records_replayed = recovery.replayed_records,
+            wal_bytes_replayed = recovery.wal_bytes_replayed,
+            frames_replayed = recovery.frames_replayed,
+            checkpoint_lsn = recovery.checkpoint_lsn,
+            "recovery complete; runtime ready"
+        );
         Ok(Runtime {
             shards,
             shard_count: config.shards,
@@ -121,8 +151,15 @@ impl Runtime {
                 (resp, is_write, is_error)
             }
         };
+        let elapsed = started.elapsed();
         self.observability
-            .record_request(is_write, is_error, started.elapsed());
+            .record_request(is_write, is_error, elapsed);
+        debug!(
+            write = is_write,
+            error = is_error,
+            latency_us = elapsed.as_micros() as u64,
+            "request dispatched"
+        );
         resp
     }
 
@@ -310,6 +347,11 @@ fn is_write(req: &Request) -> bool {
 /// Serve one client connection: read frames, dispatch, write replies, until the
 /// peer closes or a framing error ends the conversation.
 fn serve_connection(mut stream: TcpStream, runtime: Arc<Runtime>) {
+    let peer = stream
+        .peer_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_else(|_| "unknown".to_string());
+    debug!(peer = %peer, "client connected");
     // A clean EOF, a truncated frame, or a failed write all end the conversation.
     while let Ok(Some(req)) = read_request(&mut stream) {
         let resp = runtime.dispatch(req);
@@ -317,6 +359,7 @@ fn serve_connection(mut stream: TcpStream, runtime: Arc<Runtime>) {
             break;
         }
     }
+    debug!(peer = %peer, "client disconnected");
 }
 
 /// A bound single-node server: a runtime plus its listening socket, ready to
@@ -350,11 +393,14 @@ impl Server {
             match incoming {
                 Ok(stream) => {
                     let runtime = Arc::clone(&runtime);
-                    let _ = thread::Builder::new()
+                    if let Err(err) = thread::Builder::new()
                         .name("redunt-conn".into())
-                        .spawn(move || serve_connection(stream, runtime));
+                        .spawn(move || serve_connection(stream, runtime))
+                    {
+                        warn!(error = %err, "failed to spawn connection thread");
+                    }
                 }
-                Err(err) => eprintln!("[redunt-server] accept error: {err}"),
+                Err(err) => warn!(error = %err, "accept error"),
             }
         }
         Ok(())
@@ -365,16 +411,13 @@ impl Server {
 pub fn serve(config: ServerConfig) -> Result<(), Box<dyn std::error::Error>> {
     let server = Server::bind(&config)?;
     let addr = server.local_addr()?;
-    println!(
-        "[redunt-server] ReduntDB single-node ready (pid {}).",
-        std::process::id()
-    );
-    println!(
-        "[redunt-server] listening on {} (wire v{}), {} shard(s), data dir {}",
-        addr,
-        crate::protocol::WIRE_VERSION,
-        config.shards,
-        config.data_dir.display()
+    info!(
+        pid = std::process::id(),
+        addr = %addr,
+        wire_version = crate::protocol::WIRE_VERSION,
+        shards = config.shards,
+        data_dir = %config.data_dir.display(),
+        "ReduntDB single-node listening"
     );
     server.run()?;
     Ok(())

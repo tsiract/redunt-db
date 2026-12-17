@@ -352,6 +352,13 @@ impl<S: StorageEngine> TransactionManager<S> {
             }
         }
 
+        // A crash here models one that lands while an index update is being
+        // assembled but before anything is persisted: the record version and its
+        // index entries are written together, so both must vanish.
+        if !index_configs.is_empty() {
+            fault::fire(FaultPoint::DuringIndexUpdate);
+        }
+
         // 4. Persist the transaction and cross the durability barrier. The commit
         //    is durable once `sync` returns; everything after is completion.
         {

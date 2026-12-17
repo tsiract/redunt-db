@@ -845,6 +845,7 @@ name = "redunt-ops"
 version = "0.0.0"
 dependencies = [
  "crc32fast",
+ "redunt-core",
  "redunt-partition",
  "redunt-projection",
  "tempfile",

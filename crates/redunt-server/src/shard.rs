@@ -33,7 +33,7 @@ use redunt_projection::{
 use redunt_query::{Executor, IndexDescriptor, Predicate, QueryLimits, QuerySpec, SortKey};
 use redunt_storage::keyspace::{catalog_key, prefix_upper_bound, KS_CATALOG};
 use redunt_storage::{RangeSpec, RedbStore, StorageEngine};
-use redunt_tx::{RecoveryReport, TransactionManager, TxError};
+use redunt_tx::{fault, FaultPoint, RecoveryReport, TransactionManager, TxError};
 
 use crate::protocol::{
     CmpOp, ErrorCode, Request, Response, WireIndex, WirePage, WireProjection, WireRecord, WireRow,
@@ -403,6 +403,11 @@ impl Shard {
         };
         for entry in entries {
             if entry.state == ProjectionState::Ready {
+                // A crash here is one landing after the source commit is durable
+                // but before this projection's maintenance advances: the derived
+                // view must be stale (lagging), never corrupt, and must converge
+                // once maintenance resumes.
+                fault::fire(FaultPoint::DuringProjectionMaintenance);
                 let _ = engine.maintain(entry.id, DEFAULT_MAINTENANCE_LIMIT);
             }
         }

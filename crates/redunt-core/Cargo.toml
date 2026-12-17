@@ -14,3 +14,10 @@ serde_json = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+
+[features]
+default = []
+# Test-only crash-injection points shared by the commit, projection-maintenance,
+# and backup paths (`PLAN.md` §20.6). OFF by default, so production builds never
+# read `REDUNT_FAULT_POINT`; enabled by `--all-features` in `make check`.
+fault-inject = []

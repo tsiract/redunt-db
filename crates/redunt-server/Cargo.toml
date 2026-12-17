@@ -21,3 +21,17 @@ uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+# Test-only integrated crash driver (`tests/faults.rs`). Excluded from the
+# documented API and from rustdoc output.
+[[bin]]
+name = "integrated_fault_driver"
+path = "src/bin/integrated_fault_driver.rs"
+doc = false
+
+[features]
+default = []
+# Forwards the shared crash-injection points (`PLAN.md` §20.6) so the integrated
+# fault-injection harness can terminate the real process on the commit,
+# projection-maintenance and backup paths. OFF in production builds.
+fault-inject = ["redunt-tx/fault-inject", "redunt-ops/fault-inject"]

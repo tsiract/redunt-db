@@ -556,19 +556,32 @@ Objective: validate correctness under failures across the **integrated single-no
 only at the transaction layer. Scope: extend the real child-process fault harness established in
 M3 (`REDUNT_FAULT_POINT`, `SIGABRT`) across the integrated path (`PLAN.md` §20.6).
 
-- [ ] Define the written **fault matrix** (minimum: crash before WAL write; after begin; after WAL sync before apply; after apply; during replay; during checkpoint; during an index update; during projection maintenance; during backup/restore).
-- [ ] Extend the **real child-process** fault harness across the integrated path (real process termination, never simulated by panics).
-- [ ] Crash during **index update** — automated test.
-- [ ] Crash during **projection maintenance** — automated test.
-- [ ] Crash during **backup/restore** — automated test.
-- [ ] Recovery invariants: all **committed** transactions survive and **no uncommitted** transaction is visible, across the whole system.
-- [ ] Indexes and projections are **consistent with source** after recovery.
-- [ ] Recovery is **idempotent** under repeated crash/recover cycles.
-- [ ] Written **correctness report** (matrix, invariants, residual gaps).
+- [x] Define the written **fault matrix** (minimum: crash before WAL write; after begin; after WAL sync before apply; after apply; during replay; during checkpoint; during an index update; during projection maintenance; during backup/restore).
+- [x] Extend the **real child-process** fault harness across the integrated path (real process termination, never simulated by panics).
+- [x] Crash during **index update** — automated test.
+- [x] Crash during **projection maintenance** — automated test.
+- [x] Crash during **backup/restore** — automated test.
+- [x] Recovery invariants: all **committed** transactions survive and **no uncommitted** transaction is visible, across the whole system.
+- [x] Indexes and projections are **consistent with source** after recovery.
+- [x] Recovery is **idempotent** under repeated crash/recover cycles.
+- [x] Written **correctness report** (matrix, invariants, residual gaps).
 
 **Completion criteria** (`PLAN.md` §20.6): every fault point in the matrix has an automated test;
 the M3 commit/visibility invariant holds system-wide after recovery; indexes/projections are
 consistent with source; recovery is idempotent; the report is written.
+
+> **Status: all five completion criteria are met.** The 9-point matrix is
+> [`docs/plans/reports/phase1-p1.2-fault-matrix.md`](docs/plans/reports/phase1-p1.2-fault-matrix.md)
+> and the report is
+> [`docs/plans/reports/phase1-p1.2-correctness-report.md`](docs/plans/reports/phase1-p1.2-correctness-report.md).
+> The integrated harness
+> (`crates/redunt-server/tests/faults.rs`, child `integrated_fault_driver`) terminates a real
+> process (`abort()`/SIGABRT) on the commit path with a live index, the projection-maintenance
+> path, and the backup path, and asserts the invariants after a fresh recovery; the M3
+> transaction-layer harness (`crates/redunt-tx/tests/recovery.rs`) covers the WAL/replay/
+> checkpoint points. Every point in `FaultPoint::ALL` has an automated test; recovery is
+> idempotent and never panics; `make check` is green. P1.2 awaits **explicit acceptance**
+> before P1.3.
 
 ### P1.3 - Performance and Benchmark Validation
 

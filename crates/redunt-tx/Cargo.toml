@@ -25,4 +25,4 @@ default = []
 # never read it; enabled by `cargo test --all-features` / `cargo clippy
 # --all-features` in `make check`. When a crash point is not configured the
 # hook is an inlined no-op.
-fault-inject = []
+fault-inject = ["redunt-core/fault-inject"]

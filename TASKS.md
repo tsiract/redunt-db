@@ -5,9 +5,11 @@ Scope note: the earlier "documentation first" directive is **superseded**. Docum
 complete; a Phase 0 **execution** directive authorized the Rust prototypes, which have now
 started — M1 (record storage), M2 (indexing), **M3 (single-node transactions + crash
 recovery)**, **M4 (physical projection engine — M4.1–M4.5)**, **M5 (query execution +
-query-backed `QUERY MIMIC` fields)**, and **M6 (single-node database process + wire protocol +
-shard-per-core runtime)** are implemented; M3 is measured. Later milestones (partitioning,
-replication, cluster management, operability) are still not started.
+query-backed `QUERY MIMIC` fields)**, **M6 (single-node database process + wire protocol +
+shard-per-core runtime)**, and **M7 (distributed partitioning: virtual partitions, rendezvous
+placement, epoch-stamped partition map, ownership fencing, migration simulator)** are
+implemented; M3 is measured. Later milestones (replication, cluster management, operability)
+are still not started.
 
 A 2026-12-17 **competitive-research re-validation** (delivered as
 `docs/plans/reports/phase0-competitive-reassessment.md` and
@@ -95,7 +97,7 @@ Cross-system synthesis:
 - [x] `docs/plans/benchmarks/results.md` (Exp1 storage + codec, Exp2 indexing, **Exp3 transactions/WAL** measured — §3–§6; Exp4–Exp7 pending)
 - [x] `docs/plans/benchmarks/conclusions.md` (findings F1–F7 + limitations recorded; remaining questions pending)
 
-## F. Prototype implementation (Deliverable C — code portion) — IN PROGRESS (M1 + M2 + Phase 0.2 + M3 + M4 + M5 + M6 done)
+## F. Prototype implementation (Deliverable C — code portion) — IN PROGRESS (M1 + M2 + Phase 0.2 + M3 + M4 + M5 + M6 + M7 done)
 
 - [x] Scaffold Rust workspace (`Cargo.toml`, `Cargo.lock`, `crates/`, `rust-toolchain.toml`)
 - [x] `Makefile` with `dev`, `kill`, `check`, `test`, `bench`, `clean` (active; no docs-stage no-ops)
@@ -105,6 +107,7 @@ Cross-system synthesis:
 - [x] `redunt-tx` (WAL + MVCC record versions + OCC transactions) — **M3**
 - [x] `redunt-projection` (durable catalog, declarative definitions, snapshot backfill, incremental maintenance, incremental aggregates) — **M4**
 - [x] `redunt-server` (library + binary; **M6** wire protocol + shard-per-core runtime behind `make dev`)
+- [x] `redunt-partition` (fixed virtual partitions, rendezvous placement, epoch-stamped map + fencing, migration simulator) — **M7**
 - [x] `benches/` (Criterion) — `record_codec`, `index_lookup`, `storage_compare` (vs in-memory, redb, Fjall, SQLite), `transactions` (M3)
 - [x] `make check` green end-to-end (fmt + clippy `-D warnings` + build + tests)
 
@@ -255,6 +258,52 @@ behind a wire protocol and a shard-per-core runtime (`phase-1-roadmap.md` WS6, A
   table plans against an empty index set (a correct full scan); no authentication/TLS; no
   connection pooling (one thread per connection); distributed routing/replication (M7–M10).
 
+### F.6 M7 — distributed partitioning (`redunt-partition`)
+
+Delivered as a new, self-contained `crates/redunt-partition` library (ADR-007; `phase-1-roadmap.md`
+WS7). It is the placement/routing layer only — deterministic, dependency-light (only `thiserror`),
+and performs no IO. It implements the machinery WS8/WS9 will build on; it is **not** replication
+and **not** distributed transactions.
+
+- [x] **Fixed virtual partitions** (`src/ids.rs`, `src/keys.rs`): a stable `NodeId`/`VpId`,
+  `DEFAULT_VP_COUNT = 4096` (independent of node count), `DEFAULT_REPLICATION_FACTOR = 3`; a
+  `PartitionKey` maps to a VP with `hash(key) % vp_count` — a modulo by the **fixed** VP count,
+  **never** `hash % node_count`.
+- [x] **Colocation & bucketing** (`src/keys.rs`): records sharing a `PartitionKey` colocate
+  (same VP → same owner); `PartitionKey::bucketed(b)` and `bucket_for` split an oversized
+  parent/tenant across VPs so one huge key cannot become an unbounded hotspot.
+- [x] **Rendezvous (HRW) placement** (`src/placement.rs`): owner = `argmax score(vp, node)`,
+  deterministic with an explicit tie-break; a cluster seed re-scatters placement; replica-set
+  *placement intent* (top-`rf`, distinct) is recorded but replication is not implemented.
+  Modulo is documented as disallowed; consistent hashing is the fallback.
+- [x] **Stable, dependency-free hashing** (`src/hash.rs`): FNV-1a + a SplitMix64 finalizer, so
+  routing is reproducible across processes/restarts without a hashing dependency (verified
+  against known FNV-1a vectors).
+- [x] **Epoch-stamped partition map + fencing** (`src/map.rs`): a `PartitionMap` (`vp -> owner`,
+  `ownership_epoch`, replica set, state, `topology_epoch`); `verify_owner`/`verify_token` reject
+  a stale owner (epoch `<` current — the split-brain case, reported as `StaleEpoch` before the
+  owner check) or a premature one; `commit_owner`/`apply_migration` bump the ownership epoch and
+  the topology epoch. `mark_migrating` models the migrate/active/retiring states.
+- [x] **Topology-epoch router** (`src/router.rs`): caches the map and refreshes **only** on a
+  strictly newer `topology_epoch` (`Refresh::Adopted` / `Refresh::Stale`), so a delayed update
+  can never roll routing backwards; `owner_of_key` is the end-to-end `key -> VP -> owner` route.
+- [x] **Migration simulator** (`src/migration.rs`): `plan_rebalance`/`plan_between` compute the
+  whole-VP moves a membership change causes; `MigrationPlan` reports `vps_moved`, `fraction`,
+  `by_source`/`by_target`; `estimate_records_moved` sums the moved VPs' records.
+- [x] Tests: **31 unit** (hashing vectors, key spread/colocation/bucketing, placement determinism
+  & balance, map build/fencing/epochs, router refresh monotonicity, migration quantisation) +
+  **5 property tests** (`tests/properties.rs`: owner total & deterministic, VP independent of node
+  count, adding a node moves a **bounded** fraction `< 0.6` of VPs — the contrast with modulo —
+  owner re-picks only when its node leaves, router never rolls back).
+- [x] `make check` green.
+
+**Honesty boundary (M7):** this crate computes and records *intended* replica placement but
+implements **no** replication (no Raft, no log shipping, no quorum — WS8/M8) and **no** distributed
+transactions (deferred, ADR-005). It is not yet wired into `redunt-server`'s request path: the M6
+runtime is single-node (local shard-per-core placement, ADR-008), and VP-based cross-node routing
+needs the transport/control plane that M8/M9 introduce. No benchmark number is claimed — movement
+fractions are asserted as structural properties (Experiment 7 style), not measured throughput.
+
 Then the later milestones:
 
 - [x] `redunt-tx`: WAL + transactions (snapshot isolation) — **M3**
@@ -262,7 +311,7 @@ Then the later milestones:
 - [x] `redunt-query` (filter + sort + aggregate + query-backed field execution) — **M5**
   (query-backed `QUERY MIMIC` fields implemented, not deferred — see F.4)
 - [x] `redunt-server` (single-node process: wire protocol + shard-per-core runtime) — **M6**
-- [ ] `redunt-partition` (virtual partitions, placement, epochs) — M7
+- [x] `redunt-partition` (virtual partitions, rendezvous placement, epoch-stamped map + fencing, migration simulator) — **M7**
 - [ ] Replication feasibility using an established Raft library — M8
 
 ## G. Repository hygiene

@@ -820,6 +820,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "redunt-partition"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "redunt-projection"
 version = "0.0.0"
 dependencies = [

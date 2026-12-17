@@ -8,6 +8,7 @@ members = [
     "crates/redunt-query",
     "crates/redunt-projection",
     "crates/redunt-server",
+    "crates/redunt-partition",
     "crates/redunt-bench",
 ]
 

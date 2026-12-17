@@ -96,6 +96,24 @@ impl Observability {
                 "Bytes discarded from the WAL tail as a torn frame.",
             )
             .inc_by(recovery.truncated_bytes);
+        registry
+            .counter(
+                "redunt_recovery_wal_bytes_replayed_total",
+                "WAL bytes replayed from the last checkpoint during recovery.",
+            )
+            .inc_by(recovery.wal_bytes_replayed);
+        registry
+            .counter(
+                "redunt_recovery_frames_replayed_total",
+                "Redo frames replayed at or after the last checkpoint.",
+            )
+            .inc_by(recovery.frames_replayed);
+        registry
+            .gauge(
+                "redunt_recovery_checkpoint_lsn",
+                "Log offset redo replay started from at boot.",
+            )
+            .set(recovery.checkpoint_lsn as i64);
 
         let request_duration_micros = registry.histogram(
             "redunt_request_duration_microseconds",
@@ -179,6 +197,9 @@ mod tests {
             discarded_txs: 1,
             replayed_records: 20,
             truncated_bytes: 8,
+            wal_bytes_replayed: 4096,
+            frames_replayed: 12,
+            checkpoint_lsn: 512,
             ..Default::default()
         };
         let obs = Observability::new(4, &recovery, Duration::from_millis(12));
@@ -200,6 +221,9 @@ mod tests {
         assert!(text.contains("redunt_recovery_tx_discarded_total 1\n"));
         assert!(text.contains("redunt_recovery_records_replayed_total 20\n"));
         assert!(text.contains("redunt_recovery_truncated_bytes_total 8\n"));
+        assert!(text.contains("redunt_recovery_wal_bytes_replayed_total 4096\n"));
+        assert!(text.contains("redunt_recovery_frames_replayed_total 12\n"));
+        assert!(text.contains("redunt_recovery_checkpoint_lsn 512\n"));
         assert!(text.contains("redunt_recovery_duration_milliseconds 12\n"));
         assert!(text.contains("redunt_request_duration_microseconds_count 2\n"));
     }

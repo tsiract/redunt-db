@@ -610,6 +610,9 @@ pub(crate) fn accumulate_recovery(total: &mut RecoveryReport, report: &RecoveryR
     total.discarded_txs += report.discarded_txs;
     total.replayed_records += report.replayed_records;
     total.truncated_bytes += report.truncated_bytes;
+    total.wal_bytes_replayed += report.wal_bytes_replayed;
+    total.frames_replayed += report.frames_replayed;
+    total.checkpoint_lsn = total.checkpoint_lsn.max(report.checkpoint_lsn);
     total.wal_format_version = total.wal_format_version.max(report.wal_format_version);
     total.max_commit_ts = total.max_commit_ts.max(report.max_commit_ts);
     total.max_tx_id = total.max_tx_id.max(report.max_tx_id);

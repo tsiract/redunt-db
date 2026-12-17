@@ -321,6 +321,20 @@ fn torn_tail_is_discarded_and_the_log_stays_usable() {
         report.committed_txs, 1,
         "the committed record before the tear survives"
     );
+    // §8 replay metrics: this log was never check-pointed, so redo begins at the
+    // header and the committed frames are the replayed span.
+    assert_eq!(
+        report.checkpoint_lsn, WAL_HEADER_LEN as u64,
+        "no checkpoint frame: redo begins at the log header"
+    );
+    assert!(
+        report.frames_replayed > 0,
+        "the committed transaction's frames were replayed"
+    );
+    assert!(
+        report.wal_bytes_replayed > 0,
+        "a non-empty WAL span was replayed"
+    );
     assert_eq!(age_of(&mgr.read(id_for(41)).unwrap().unwrap()), 41);
     assert_eq!(
         std::fs::metadata(&wal).unwrap().len() as usize,

@@ -41,6 +41,15 @@ pub struct RecoveryReport {
     pub replayed_records: u64,
     /// Bytes discarded from the log tail as a torn/incomplete frame.
     pub truncated_bytes: u64,
+    /// Bytes of WAL replayed from the last checkpoint (`recovery.md` §8
+    /// `recovery.wal_bytes_replayed`).
+    pub wal_bytes_replayed: u64,
+    /// Redo frames applied at or after the last checkpoint (`recovery.md` §8
+    /// `recovery.frames_replayed`).
+    pub frames_replayed: u64,
+    /// Log offset redo replay started from — the last checkpoint's LSN
+    /// (`recovery.md` §8 `recovery.checkpoint_lsn`).
+    pub checkpoint_lsn: u64,
     /// The WAL format version read from the header.
     pub wal_format_version: u16,
     /// The highest commit timestamp seen during replay (the new visible horizon).
@@ -476,6 +485,9 @@ fn apply_ops<S: StorageEngine>(engine: &S, ops: Vec<WriteOp>) -> Result<()> {
 fn recover<S: StorageEngine>(engine: &S, outcome: &ReplayOutcome) -> Result<RecoveryReport> {
     let mut report = RecoveryReport {
         truncated_bytes: outcome.truncated_bytes,
+        wal_bytes_replayed: outcome.wal_bytes_replayed(),
+        frames_replayed: outcome.frames_replayed,
+        checkpoint_lsn: outcome.checkpoint_lsn,
         wal_format_version: outcome.format_version,
         ..RecoveryReport::default()
     };

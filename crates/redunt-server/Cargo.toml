@@ -16,6 +16,7 @@ redunt-projection = { path = "../redunt-projection" }
 redunt-ops = { path = "../redunt-ops" }
 crc32fast.workspace = true
 thiserror.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 tracing.workspace = true

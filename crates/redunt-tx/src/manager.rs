@@ -6,19 +6,23 @@
 //! chains (ADR-009), persisted through the [`Wal`] before it is applied to the
 //! substrate and published as visible.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use redunt_core::record::Record;
+use redunt_core::schema::ColumnId;
 use redunt_core::RecordId;
+use redunt_index::IndexKind;
 use redunt_storage::engine::{RangeSpec, StorageEngine, WriteBatch};
 use redunt_storage::keyspace::{prefix_upper_bound, record_prefix, record_version_key};
 use redunt_storage::record_store::DEFAULT_MAX_RECORD_BYTES;
 
 use crate::error::{Result, TxError};
 use crate::fault::{self, FaultPoint};
+use crate::index::{self, IndexConfig, WriteOp};
 use crate::tx::{CommitOutcome, Transaction};
 use crate::wal::{ReplayOutcome, Wal, WalRecord};
 
@@ -66,6 +70,9 @@ pub struct TransactionManager<S: StorageEngine> {
     next_tx_id: AtomicU64,
     /// Serialises the commit critical section (validate → log → apply → publish).
     commit_lock: Mutex<()>,
+    /// The indexes declared on this table, maintained at commit time. Reloaded
+    /// from the durable catalog on open; see [`crate::index`].
+    indexes: Mutex<BTreeMap<u64, IndexConfig>>,
 }
 
 impl<S: StorageEngine> TransactionManager<S> {
@@ -81,6 +88,7 @@ impl<S: StorageEngine> TransactionManager<S> {
     ) -> Result<(Self, RecoveryReport)> {
         let (wal, outcome) = Wal::open(wal_path)?;
         let report = recover(&engine, &outcome)?;
+        let indexes = index::load(&engine, table_id)?;
         let manager = TransactionManager {
             engine,
             wal: Mutex::new(wal),
@@ -90,6 +98,7 @@ impl<S: StorageEngine> TransactionManager<S> {
             visible_ts: AtomicU64::new(report.max_commit_ts),
             next_tx_id: AtomicU64::new(report.max_tx_id.saturating_add(1)),
             commit_lock: Mutex::new(()),
+            indexes: Mutex::new(indexes),
         };
         Ok((manager, report))
     }
@@ -109,6 +118,68 @@ impl<S: StorageEngine> TransactionManager<S> {
     /// The logical table this manager stores records for.
     pub fn table_id(&self) -> u64 {
         self.table_id
+    }
+
+    /// The secondary indexes declared on this table, ascending by index id.
+    ///
+    /// This is the registry the commit-time maintenance hook consults and the
+    /// query planner plans against; it is reloaded from the durable catalog when
+    /// the manager is opened.
+    pub fn indexes(&self) -> Vec<IndexConfig> {
+        self.indexes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    /// Declare a secondary index over `columns` (leading component first) and
+    /// persist its definition so it survives a restart.
+    ///
+    /// Persisting the definition does **not** backfill existing rows: as with an
+    /// index created before any write, entries are maintained from the next
+    /// commit onward. Re-declaring an identical definition is idempotent.
+    pub fn create_index(
+        &self,
+        index_id: u64,
+        kind: IndexKind,
+        columns: Vec<ColumnId>,
+    ) -> Result<()> {
+        if columns.is_empty() {
+            return Err(TxError::Catalog(format!("index {index_id} names no columns")));
+        }
+        let cfg = IndexConfig {
+            index_id,
+            kind,
+            columns,
+        };
+        apply_ops(&self.engine, vec![index::definition_put(self.table_id, &cfg)])?;
+        self.indexes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(index_id, cfg);
+        Ok(())
+    }
+
+    /// Remove index `index_id`: its catalog definition **and** every entry it
+    /// owns, in one atomic batch. Returns whether an index was actually present.
+    pub fn drop_index(&self, index_id: u64) -> Result<bool> {
+        let removed = self
+            .indexes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&index_id)
+            .is_some();
+        if !removed {
+            return Ok(false);
+        }
+        let mut ops = vec![index::definition_delete(self.table_id, index_id)];
+        for (key, _value) in self.engine.scan(&index::entries_range(index_id))? {
+            ops.push(WriteOp::Delete(key));
+        }
+        apply_ops(&self.engine, ops)?;
+        Ok(true)
     }
 
     /// The highest commit timestamp visible to new transactions.
@@ -195,25 +266,56 @@ impl<S: StorageEngine> TransactionManager<S> {
             });
         }
 
-        // 2. Assign the commit timestamp.
+        // 2. Assign the commit timestamp and materialise the record versions,
+        //    along with the per-record field view index maintenance needs.
         let commit_ts = self.next_commit_ts();
         let tx_id = tx.tx_id();
-        let kvs = tx.into_kvs(commit_ts)?;
-        let records_written = kvs.len();
+        let (record_kvs, written) = tx.into_kvs(commit_ts)?;
+        let records_written = record_kvs.len();
 
-        // 3. Persist the transaction and cross the durability barrier. The commit
+        // 3. Assemble the full write set: the record versions, then the index
+        //    maintenance for every declared index (ADR-004 IDX-4). Building both
+        //    into one op list is what makes the record version and its index
+        //    entries reach the log and the substrate together.
+        let mut ops: Vec<WriteOp> = Vec::with_capacity(record_kvs.len() * 2);
+        for (key, value) in record_kvs {
+            ops.push(WriteOp::Put(key, value));
+        }
+        let index_configs = self.indexes();
+        if !index_configs.is_empty() {
+            for write in &written {
+                // The version visible at the snapshot is the entry currently in
+                // the index; OCC guarantees no later commit touched this record.
+                let previous = self.read_at(write.id, snapshot_ts)?;
+                index::maintain(
+                    &index_configs,
+                    &write.id,
+                    previous.as_ref().map(|record| record.fields.as_slice()),
+                    write.fields.as_deref(),
+                    &mut ops,
+                )?;
+            }
+        }
+
+        // 4. Persist the transaction and cross the durability barrier. The commit
         //    is durable once `sync` returns; everything after is completion.
         {
             let mut wal = self.wal.lock().unwrap_or_else(|e| e.into_inner());
             fault::fire(FaultPoint::BeforeWalWrite);
-            let mut body = Vec::with_capacity(records_written + 1);
+            let mut body = Vec::with_capacity(ops.len() + 1);
             body.push(WalRecord::Begin { tx_id });
-            for (key, value) in &kvs {
-                body.push(WalRecord::Put {
-                    tx_id,
-                    key: key.clone(),
-                    value: value.clone(),
-                });
+            for op in &ops {
+                match op {
+                    WriteOp::Put(key, value) => body.push(WalRecord::Put {
+                        tx_id,
+                        key: key.clone(),
+                        value: value.clone(),
+                    }),
+                    WriteOp::Delete(key) => body.push(WalRecord::Delete {
+                        tx_id,
+                        key: key.clone(),
+                    }),
+                }
             }
             wal.append_frames(&body)?;
             fault::fire(FaultPoint::AfterWalBeginBeforeCommit);
@@ -222,15 +324,11 @@ impl<S: StorageEngine> TransactionManager<S> {
         }
         fault::fire(FaultPoint::AfterWalSyncBeforeApply);
 
-        // 4. Apply atomically to the storage engine.
-        let mut batch = WriteBatch::new();
-        for (key, value) in kvs {
-            batch.put(key, value);
-        }
-        self.engine.commit(batch)?;
+        // 5. Apply atomically to the storage engine.
+        apply_ops(&self.engine, ops)?;
         fault::fire(FaultPoint::AfterApply);
 
-        // 5. Publish: the transaction becomes visible to new snapshots.
+        // 6. Publish: the transaction becomes visible to new snapshots.
         self.visible_ts.store(commit_ts, Ordering::SeqCst);
         Ok(CommitOutcome {
             commit_ts,
@@ -288,6 +386,23 @@ impl<S: StorageEngine> TransactionManager<S> {
             None => Ok(0),
         }
     }
+}
+
+/// Apply a commit's physical ops to `engine` as one atomic [`WriteBatch`].
+///
+/// Used both for a transaction's commit (record versions + index maintenance)
+/// and for a committed index definition; the ops are applied in order, so a
+/// delete followed by a put of the same key leaves the put.
+fn apply_ops<S: StorageEngine>(engine: &S, ops: Vec<WriteOp>) -> Result<()> {
+    let mut batch = WriteBatch::new();
+    for op in ops {
+        match op {
+            WriteOp::Put(key, value) => batch.put(key, value),
+            WriteOp::Delete(key) => batch.delete(key),
+        }
+    }
+    engine.commit(batch)?;
+    Ok(())
 }
 
 /// Replay a scanned log into `engine`, returning what was applied and discarded.

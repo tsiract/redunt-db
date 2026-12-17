@@ -10,11 +10,13 @@ publish = false
 [dependencies]
 redunt-core = { path = "../redunt-core" }
 redunt-storage = { path = "../redunt-storage" }
+redunt-index = { path = "../redunt-index" }
 crc32fast = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+serde_json = { workspace = true }
 
 [features]
 default = []

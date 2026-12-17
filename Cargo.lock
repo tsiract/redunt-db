@@ -925,7 +925,9 @@ version = "0.0.0"
 dependencies = [
  "crc32fast",
  "redunt-core",
+ "redunt-index",
  "redunt-storage",
+ "serde_json",
  "tempfile",
  "thiserror",
 ]

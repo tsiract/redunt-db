@@ -680,7 +680,20 @@ write path.
 
 Objective: validate consistency, replication, and recovery across the cluster (`PLAN.md` §20.10).
 
-- [ ] **Real multi-node test harness** (no mocks).
+- [x] **Real multi-node test harness** (no mocks). **P1.6a.** A test-only `cluster_node`
+  binary (`crates/redunt-server/src/bin/cluster_node.rs`) boots one real `redunt-server`
+  process (its own client wire listener **and** its own node-to-node transport) from CLI args,
+  prints `LISTENING <addr>` once both ports are live, and serves until killed.
+  `crates/redunt-server/tests/distributed.rs` drives a cluster of these **real processes** over
+  loopback TCP with **no in-process shortcut**: it owns each child so a test can `SIGKILL` one
+  and restart it on the same node-transport address over the same data directory. First
+  scenarios: a three-node cluster boots/listens/serves; per-table requests route across the
+  real nodes (host sets are pairwise disjoint and cover every table, and node 1 does not own
+  everything, so forwarding really happened) and every row reads back through every node
+  (local or forwarded); and a crashed node restarts with its committed rows intact — while it is
+  down its partitions are **unavailable** through the survivors (never served from a stale
+  second copy — ownership is exclusive and fenced), and after restart its host set and every
+  committed row are intact and a survivor reconnects to it.
 - [ ] Cluster-scale fault injection: node crash; network partition / split-brain; replica loss; rolling restarts; rebalancing under load.
 - [ ] Validate **advertised read consistency** (linearizable leader/lease reads; bounded-stale follower reads).
 - [ ] Recovery and **rebalance convergence** under load.

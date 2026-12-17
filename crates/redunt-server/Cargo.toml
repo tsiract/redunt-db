@@ -40,6 +40,14 @@ name = "integrated_fault_driver"
 path = "src/bin/integrated_fault_driver.rs"
 doc = false
 
+# Test-only multi-node driver (`tests/distributed.rs`): boots one real node of a
+# cluster and reports its bound wire address, so the harness can crash and
+# restart real node processes. Excluded from the documented API and rustdoc.
+[[bin]]
+name = "cluster_node"
+path = "src/bin/cluster_node.rs"
+doc = false
+
 [features]
 default = []
 # Forwards the shared crash-injection points (`PLAN.md` §20.6) so the integrated

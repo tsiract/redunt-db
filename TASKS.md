@@ -629,14 +629,14 @@ Objective: harden the single-node process for production-like operations and sec
 - [x] Remaining **§8 recovery metrics** — `wal_bytes_replayed`, `frames_replayed`, `checkpoint_lsn` — emitted by extending the WAL replay API. **(P1.4a)** — the WAL replay API now exposes them and the server seeds them from real replay state.
 - [x] **Wire authentication** (real implementation, not a placeholder). **(P1.4c)** — real HMAC-SHA256 challenge-response handshake (`redunt-server/src/auth.rs` + wire kinds); the shared secret never crosses the wire; per-connection, constant-time verification; RustCrypto primitives only. Covered by `redunt-server/tests/auth.rs` and the CLI hardened-server test.
 - [x] **Wire TLS** (real implementation, not a placeholder). **(P1.4d)** — real `rustls` server/client configuration built from PEM files (`redunt-server/src/tls.rs`); the server wraps each accepted socket in a TLS stream *before* the auth handshake (plaintext stays the default), and the CLI verifies the server via `--tls-ca`/`REDUNT_TLS_CA`. The length-prefixed wire and auth code run unchanged over the encrypted stream. Covered by `redunt-server/tests/tls.rs` and the CLI TLS test.
-- [ ] **Connection pooling**.
+- [x] **Connection pooling**. **(P1.4e)** — a bounded, grow-on-demand pool (`redunt-server/src/pool.rs`) replaces the one-thread-per-connection accept loop: at most `REDUNT_MAX_CONNECTIONS` (default 64) connections are served at once and at most `REDUNT_CONNECTION_BACKLOG` wait in a bounded queue (a full backlog blocks the accept loop), so load cannot spawn unbounded threads. Worker threads are created only when every worker is busy and the cap is not reached, and live pool state is published as `redunt_connections_*` metrics. Covered by `redunt-server/src/pool.rs` unit tests and `redunt-server/tests/pool.rs`.
 - [ ] Hardened configuration.
 - [ ] Operator **runbook** (startup, inspection, backup/restore, failure handling).
 - [ ] Operationalized backup/restore, verified by a test.
 
 **Status.** P1.4 is **in progress**; sub-phases **P1.4a (recovery metrics)**, **P1.4b (structured
-tracing logs)**, **P1.4c (wire authentication)** and **P1.4d (wire TLS)** are implemented and
-re-validated by `make check` (green). P1.4e–P1.4g remain.
+tracing logs)**, **P1.4c (wire authentication)**, **P1.4d (wire TLS)** and **P1.4e (connection
+pooling)** are implemented and re-validated by `make check` (green). P1.4f–P1.4g remain.
 
 **Completion criteria** (`PLAN.md` §20.8): WS10 acceptance holds with tracing included (metrics
 scrapeable, health/readiness real, lag/placement inspectable, backup/restore tested); the wire is

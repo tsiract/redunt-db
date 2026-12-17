@@ -36,19 +36,32 @@ pub struct ServerConfig {
     /// Wire-transport encryption (`REDUNT_TLS_CERT` + `REDUNT_TLS_KEY`). Default
     /// is plaintext so `make dev` needs no environment (P1.4d).
     pub tls: TlsConfig,
+    /// Maximum concurrent client connections served by the connection pool
+    /// (`REDUNT_MAX_CONNECTIONS`, default 64). Bounds the number of connection
+    /// worker threads (P1.4e).
+    pub max_connections: usize,
+    /// Bounded backlog of accepted-but-unserved connections
+    /// (`REDUNT_CONNECTION_BACKLOG`, default 256). A full backlog blocks the
+    /// accept loop — the pool's second bound (P1.4e).
+    pub connection_backlog: usize,
 }
 
 /// The default wire port.
 pub const DEFAULT_PORT: u16 = 7878;
 /// Default per-shard inbox depth.
 pub const DEFAULT_QUEUE_DEPTH: usize = 1024;
+/// Default maximum concurrent connections served by the pool (P1.4e).
+pub const DEFAULT_MAX_CONNECTIONS: usize = 64;
+/// Default bounded backlog of accepted-but-unserved connections (P1.4e).
+pub const DEFAULT_CONNECTION_BACKLOG: usize = 256;
 
 impl ServerConfig {
     /// Build a config from the environment, filling gaps with defaults.
     ///
     /// Recognised variables: `DEV_BIND` (a full `host:port`, wins over `DEV_PORT`),
     /// `DEV_PORT` (a bare port, as `make dev` exports it), `DEV_DIR`,
-    /// `REDUNT_SHARDS`, `REDUNT_QUEUE_DEPTH`.
+    /// `REDUNT_SHARDS`, `REDUNT_QUEUE_DEPTH`, `REDUNT_MAX_CONNECTIONS`,
+    /// `REDUNT_CONNECTION_BACKLOG`.
     pub fn from_env() -> Result<Self, ConfigError> {
         let bind = match std::env::var("DEV_BIND") {
             Ok(raw) => raw.parse().map_err(|_| ConfigError::Bind(raw))?,
@@ -74,10 +87,28 @@ impl ServerConfig {
         let logging = LoggingConfig::from_env().map_err(|e| ConfigError::Logging(e.to_string()))?;
         let auth = AuthConfig::from_env().map_err(|e| ConfigError::Auth(e.to_string()))?;
         let tls = TlsConfig::from_env().map_err(|e| ConfigError::Tls(e.to_string()))?;
+        let max_connections = match std::env::var("REDUNT_MAX_CONNECTIONS") {
+            Ok(raw) => raw.parse().map_err(|_| ConfigError::MaxConnections(raw))?,
+            Err(_) => DEFAULT_MAX_CONNECTIONS,
+        };
+        if max_connections == 0 {
+            return Err(ConfigError::ZeroMaxConnections);
+        }
+        let connection_backlog = match std::env::var("REDUNT_CONNECTION_BACKLOG") {
+            Ok(raw) => raw
+                .parse()
+                .map_err(|_| ConfigError::ConnectionBacklog(raw))?,
+            Err(_) => DEFAULT_CONNECTION_BACKLOG,
+        };
+        if connection_backlog == 0 {
+            return Err(ConfigError::ZeroConnectionBacklog);
+        }
         let mut config = Self::new(bind, data_dir, shards, queue_depth)?;
         config.logging = logging;
         config.auth = auth;
         config.tls = tls;
+        config.max_connections = max_connections;
+        config.connection_backlog = connection_backlog;
         Ok(config)
     }
 
@@ -103,6 +134,8 @@ impl ServerConfig {
             logging: LoggingConfig::default(),
             auth: AuthConfig::disabled(),
             tls: TlsConfig::disabled(),
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+            connection_backlog: DEFAULT_CONNECTION_BACKLOG,
         })
     }
 }
@@ -134,6 +167,18 @@ pub enum ConfigError {
     /// The wire-transport-encryption configuration was invalid.
     #[error("invalid TLS configuration: {0}")]
     Tls(String),
+    /// `REDUNT_MAX_CONNECTIONS` was not a positive integer.
+    #[error("invalid REDUNT_MAX_CONNECTIONS: {0}")]
+    MaxConnections(String),
+    /// `REDUNT_CONNECTION_BACKLOG` was not a positive integer.
+    #[error("invalid REDUNT_CONNECTION_BACKLOG: {0}")]
+    ConnectionBacklog(String),
+    /// A connection cap of zero would serve no client.
+    #[error("max connections must be >= 1")]
+    ZeroMaxConnections,
+    /// A backlog of zero would reject every accepted connection.
+    #[error("connection backlog must be >= 1")]
+    ZeroConnectionBacklog,
 }
 
 /// One shard per available core, capped so a tiny container does not spawn dozens
@@ -169,6 +214,8 @@ mod tests {
         assert_eq!(cfg.shards, 3);
         assert_eq!(cfg.queue_depth, 16);
         assert_eq!(cfg.limits, QueryLimits::default());
+        assert_eq!(cfg.max_connections, DEFAULT_MAX_CONNECTIONS);
+        assert_eq!(cfg.connection_backlog, DEFAULT_CONNECTION_BACKLOG);
     }
 
     #[test]

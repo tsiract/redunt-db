@@ -22,6 +22,8 @@ use redunt_ops::health::{Check, HealthReport};
 use redunt_ops::metrics::{Counter, Gauge, Histogram, Registry};
 use redunt_tx::RecoveryReport;
 
+use crate::pool::PoolMetrics;
+
 /// Prometheus histogram buckets for request latency, in microseconds.
 const LATENCY_BUCKETS_US: &[u64] = &[
     50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000, 100_000, 250_000, 500_000,
@@ -169,6 +171,12 @@ impl Observability {
     /// Render every metric in the Prometheus text exposition format.
     pub fn render(&self) -> String {
         self.registry.render()
+    }
+
+    /// Register the connection pool's metrics (P1.4e) in this registry and return
+    /// the handles the pool updates. `max_connections` is the fixed pool cap.
+    pub fn register_connection_pool(&self, max_connections: usize) -> PoolMetrics {
+        PoolMetrics::register(&self.registry, max_connections)
     }
 
     /// Evaluate readiness from real checks: the process is ready only when it has

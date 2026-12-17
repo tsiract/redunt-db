@@ -7,8 +7,8 @@
 //!   shard's state.
 //! - A request for a table is routed to its owner shard (a pure function of the
 //!   table name) and answered synchronously. Storage operations are never handed
-//!   to an async runtime: the only threads are the shard workers and one thread
-//!   per client connection. Backpressure between a client and a shard is a
+//!   to an async runtime: the only threads are the shard workers and the bounded
+//!   connection pool (P1.4e). Backpressure between a client and a shard is a
 //!   bounded channel, not an unbounded queue.
 //! - Ping/Health/table-listing are answered by the runtime itself (they span all
 //!   shards); every per-table request is routed.
@@ -27,6 +27,7 @@ use tracing::{debug, info, warn};
 use crate::auth::AuthConfig;
 use crate::config::ServerConfig;
 use crate::observability::Observability;
+use crate::pool::ConnectionPool;
 use crate::protocol::{
     read_request, write_response, ErrorCode, HealthInfo, Request, Response, WireLag, WireProjection,
 };
@@ -470,10 +471,11 @@ fn serve_socket(stream: TcpStream, tls: Option<Arc<rustls::ServerConfig>>, runti
 /// [`Server::run`]. Splitting "bind" from "run" lets a caller (or a test) learn
 /// the actual address before the accept loop begins.
 pub struct Server {
-    runtime: Arc<Runtime>,
     listener: TcpListener,
-    /// The TLS listener configuration, or `None` for plaintext (P1.4d).
-    tls: Option<Arc<rustls::ServerConfig>>,
+    /// The bounded connection pool: accepted sockets are handed here rather than
+    /// spawning one thread per connection (P1.4e). It owns the runtime and the
+    /// resolved TLS configuration through its worker closure.
+    pool: ConnectionPool<TcpStream>,
 }
 
 impl Server {
@@ -484,12 +486,20 @@ impl Server {
         // should fail startup loudly rather than accept connections in the clear.
         let tls = config.tls.server_config()?;
         let runtime = Arc::new(Runtime::boot(config)?);
+        let metrics = runtime
+            .observability
+            .register_connection_pool(config.max_connections);
         let listener = TcpListener::bind(config.bind)?;
-        Ok(Server {
-            runtime,
-            listener,
-            tls,
-        })
+        // The pool borrows the runtime and the resolved TLS configuration; each
+        // worker serves one connection at a time, as a dedicated thread used to.
+        let worker_runtime = Arc::clone(&runtime);
+        let pool = ConnectionPool::new(
+            config.max_connections,
+            config.connection_backlog,
+            metrics,
+            move |stream| serve_socket(stream, tls.clone(), Arc::clone(&worker_runtime)),
+        );
+        Ok(Server { listener, pool })
     }
 
     /// The address the wire listener is bound to.
@@ -497,25 +507,19 @@ impl Server {
         self.listener.local_addr()
     }
 
-    /// Run the accept loop until the process is terminated. One thread per
-    /// connection keeps the wire loop synchronous; a storage operation is never
-    /// deferred to an async task (ADR-008).
+    /// Run the accept loop until the process is terminated. Accepted connections
+    /// are handed to the bounded connection pool (P1.4e): at most
+    /// `max_connections` are served at once and at most `connection_backlog`
+    /// wait, so load cannot spawn unbounded threads. The wire loop stays
+    /// synchronous; a storage operation is never deferred to an async task
+    /// (ADR-008).
     pub fn run(self) -> std::io::Result<()> {
-        let Server {
-            runtime,
-            listener,
-            tls,
-        } = self;
+        let Server { listener, pool } = self;
         for incoming in listener.incoming() {
             match incoming {
                 Ok(stream) => {
-                    let runtime = Arc::clone(&runtime);
-                    let tls = tls.clone();
-                    if let Err(err) = thread::Builder::new()
-                        .name("redunt-conn".into())
-                        .spawn(move || serve_socket(stream, tls, runtime))
-                    {
-                        warn!(error = %err, "failed to spawn connection thread");
+                    if let Err(err) = pool.submit(stream) {
+                        warn!(error = %err, "failed to hand connection to the pool");
                     }
                 }
                 Err(err) => warn!(error = %err, "accept error"),

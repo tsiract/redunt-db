@@ -20,6 +20,7 @@ pub mod auth;
 pub mod config;
 pub mod logging;
 pub mod observability;
+pub mod pool;
 pub mod protocol;
 pub mod runtime;
 pub mod shard;

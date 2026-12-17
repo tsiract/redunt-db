@@ -694,7 +694,18 @@ Objective: validate consistency, replication, and recovery across the cluster (`
   down its partitions are **unavailable** through the survivors (never served from a stale
   second copy — ownership is exclusive and fenced), and after restart its host set and every
   committed row are intact and a survivor reconnects to it.
-- [ ] Cluster-scale fault injection: node crash; network partition / split-brain; replica loss; rolling restarts; rebalancing under load.
+- [x] **Cluster-scale fault injection.** **P1.6b.** The harness interposes a **controllable,
+  transparent per-link TCP relay** between every directed pair of nodes (no mock of the system
+  under test — while enabled it forwards every byte unchanged) so a *cut* genuinely severs the
+  live sockets and refuses new ones while the node processes stay up, modelling a real network
+  partition distinctly from a crash. Scenarios in `distributed.rs`: **node crash** (a crashed
+  owner's tables are unavailable through any survivor — never a stale second copy — and the
+  process restarts over the same data dir with its placement and committed rows intact);
+  **network partition** (a live-but-unreachable owner serves only its own tables and the cluster
+  reconverges when the link heals); **split-brain** (a `{1} | {2,3}` split serves each table on
+  exactly one side and no other — no double-serve); **rolling restart** (every node restarted in
+  turn keeps its placement and loses no committed row); and **majority loss** (two of three nodes
+  down loses no committed data once they return).
 - [ ] Validate **advertised read consistency** (linearizable leader/lease reads; bounded-stale follower reads).
 - [ ] Recovery and **rebalance convergence** under load.
 - [ ] Cluster-wide backup/restore.

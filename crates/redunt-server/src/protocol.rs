@@ -27,6 +27,7 @@ use redunt_core::codec::{
 };
 use redunt_core::schema::ColumnId;
 use redunt_core::{RecordId, Value};
+use redunt_index::IndexKind;
 
 /// Wire format version. Bumped on any incompatible change; a reader refuses a
 /// version it does not implement rather than guessing.
@@ -230,6 +231,48 @@ pub enum Request {
     Placement,
     /// Operator view: maintained projections and their lag (WS10/M10).
     ProjectionLag,
+    /// Declare a secondary index on a table (index DDL, P1.1). A zero
+    /// `index_id` asks the server to allocate the next free id for the table.
+    CreateIndex {
+        /// Target table name.
+        table: String,
+        /// Stable index id, or 0 to allocate.
+        index_id: u64,
+        /// Ordered (range/prefix) or hash (equality) structure.
+        kind: IndexKind,
+        /// Indexed columns, leading component first.
+        columns: Vec<ColumnId>,
+    },
+    /// Drop a secondary index and every entry it owns (index DDL, P1.1).
+    DropIndex {
+        /// Target table name.
+        table: String,
+        /// The index to remove.
+        index_id: u64,
+    },
+    /// List a table's declared secondary indexes (P1.1).
+    ListIndexes {
+        /// Target table name.
+        table: String,
+    },
+    /// Create a physical projection from its encoded definition and
+    /// optionally backfill it (projection DDL, P1.1). `table` is the anchor
+    /// table, used only to route the request to the owning shard.
+    CreateProjection {
+        /// Anchor table name (routing only).
+        table: String,
+        /// The encoded [`redunt_projection::ProjectionDefinition`].
+        definition: Vec<u8>,
+        /// Whether to backfill existing source rows immediately.
+        build: bool,
+    },
+    /// Drop a projection by name, retracting its materialized rows (P1.1).
+    DropProjection {
+        /// Projection name.
+        name: String,
+    },
+    /// List every maintained projection (P1.1).
+    ListProjections,
 }
 
 /// A server response.
@@ -264,6 +307,32 @@ pub enum Response {
     Placement(String),
     /// Reply to [`Request::ProjectionLag`].
     ProjectionLag(Vec<WireLag>),
+    /// Reply to [`Request::CreateIndex`]: the index id (allocated or given).
+    IndexCreated {
+        /// The created index's stable id.
+        index_id: u64,
+    },
+    /// Reply to [`Request::DropIndex`]: whether an index was actually removed.
+    IndexDropped {
+        /// `true` when an index was present and removed.
+        dropped: bool,
+    },
+    /// Reply to [`Request::ListIndexes`].
+    Indexes(Vec<WireIndex>),
+    /// Reply to [`Request::CreateProjection`].
+    ProjectionCreated {
+        /// The allocated projection id.
+        id: u32,
+        /// Rows materialized by an immediate build (0 when not built).
+        rows: u64,
+    },
+    /// Reply to [`Request::DropProjection`]: whether a projection was removed.
+    ProjectionDropped {
+        /// `true` when a projection was present and removed.
+        dropped: bool,
+    },
+    /// Reply to [`Request::ListProjections`].
+    Projections(Vec<WireProjection>),
     /// A typed error; the code distinguishes not-found, conflict, etc.
     Error {
         /// Stable error code (see [`ErrorCode`]).
@@ -344,6 +413,41 @@ pub struct WireLag {
     pub pending_changes: u64,
     /// Terminal update failures requiring operator attention.
     pub failed_update_count: u64,
+    /// Wall-clock µs of the last successful maintenance pass (0 = never).
+    pub last_successful_sync_micros: i64,
+}
+
+/// One declared secondary index, as carried on the wire (index DDL, P1.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WireIndex {
+    /// Stable index id (namespaces the index's entries).
+    pub index_id: u64,
+    /// Ordered (range/prefix) or hash (equality) structure.
+    pub kind: IndexKind,
+    /// Indexed columns, leading component first.
+    pub columns: Vec<ColumnId>,
+}
+
+/// One maintained projection's identity, state and lag, as carried on the wire
+/// (projection DDL, P1.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WireProjection {
+    /// Stable projection id.
+    pub id: u32,
+    /// Projection name.
+    pub name: String,
+    /// Lifecycle state (`DEFINED`/`BUILDING`/`READY`/`FAILED`).
+    pub state: String,
+    /// The authoritative source table ids this projection reads.
+    pub source_tables: Vec<u64>,
+    /// `CommitTs` of the last source commit incorporated.
+    pub last_applied_source_commit: u64,
+    /// Change events not yet applied.
+    pub pending_changes: u64,
+    /// Terminal update failures requiring operator attention.
+    pub failed_update_count: u64,
+    /// Materialized rows in the current generation (0 when not READY).
+    pub rows: u64,
     /// Wall-clock µs of the last successful maintenance pass (0 = never).
     pub last_successful_sync_micros: i64,
 }
@@ -510,6 +614,59 @@ fn read_fields(buf: &[u8], pos: &mut usize) -> Result<Vec<(ColumnId, Value)>> {
     Ok(out)
 }
 
+/// Write an [`IndexKind`] as its wire tag.
+fn write_index_kind(buf: &mut Vec<u8>, kind: IndexKind) {
+    buf.push(match kind {
+        IndexKind::Hash => 0,
+        IndexKind::Ordered => 1,
+    });
+}
+
+/// Read an [`IndexKind`] wire tag.
+fn read_index_kind(buf: &[u8], pos: &mut usize) -> Result<IndexKind> {
+    match take_u8(buf, pos)? {
+        0 => Ok(IndexKind::Hash),
+        1 => Ok(IndexKind::Ordered),
+        _ => Err(ProtocolError::Malformed { what: "index kind" }),
+    }
+}
+
+/// Write a length-prefixed column-id list.
+fn write_columns(buf: &mut Vec<u8>, columns: &[ColumnId]) {
+    write_uvarint(buf, columns.len() as u64);
+    for column in columns {
+        write_uvarint(buf, u64::from(column.0));
+    }
+}
+
+/// Read a length-prefixed column-id list.
+fn read_columns(buf: &[u8], pos: &mut usize) -> Result<Vec<ColumnId>> {
+    let n = checked_len(buf, pos, "column count")?;
+    let mut out = Vec::with_capacity(n.min(64));
+    for _ in 0..n {
+        out.push(ColumnId(read_uvarint(buf, pos).map_err(uvarint)? as u32));
+    }
+    Ok(out)
+}
+
+/// Write a length-prefixed `u64` list (e.g. source table ids).
+fn write_u64_vec(buf: &mut Vec<u8>, values: &[u64]) {
+    write_uvarint(buf, values.len() as u64);
+    for value in values {
+        write_uvarint(buf, *value);
+    }
+}
+
+/// Read a length-prefixed `u64` list.
+fn read_u64_vec(buf: &[u8], pos: &mut usize) -> Result<Vec<u64>> {
+    let n = checked_len(buf, pos, "u64 count")?;
+    let mut out = Vec::with_capacity(n.min(1024));
+    for _ in 0..n {
+        out.push(read_uvarint(buf, pos).map_err(uvarint)?);
+    }
+    Ok(out)
+}
+
 // ---------------------------------------------------------------------------
 // Low-level byte helpers
 // ---------------------------------------------------------------------------
@@ -558,6 +715,12 @@ const KIND_READY: u8 = 0x0A;
 const KIND_METRICS: u8 = 0x0B;
 const KIND_PLACEMENT: u8 = 0x0C;
 const KIND_PROJECTION_LAG: u8 = 0x0D;
+const KIND_CREATE_INDEX: u8 = 0x0E;
+const KIND_DROP_INDEX: u8 = 0x0F;
+const KIND_LIST_INDEXES: u8 = 0x10;
+const KIND_CREATE_PROJECTION: u8 = 0x11;
+const KIND_DROP_PROJECTION: u8 = 0x12;
+const KIND_LIST_PROJECTIONS: u8 = 0x13;
 const KIND_PONG: u8 = 0x81;
 const KIND_HEALTH_RES: u8 = 0x82;
 const KIND_TABLE_CREATED: u8 = 0x83;
@@ -571,6 +734,12 @@ const KIND_READY_RES: u8 = 0x8A;
 const KIND_METRICS_RES: u8 = 0x8B;
 const KIND_PLACEMENT_RES: u8 = 0x8C;
 const KIND_PROJECTION_LAG_RES: u8 = 0x8D;
+const KIND_INDEX_CREATED: u8 = 0x8E;
+const KIND_INDEX_DROPPED: u8 = 0x8F;
+const KIND_INDEXES: u8 = 0x90;
+const KIND_PROJECTION_CREATED: u8 = 0x91;
+const KIND_PROJECTION_DROPPED: u8 = 0x92;
+const KIND_PROJECTIONS: u8 = 0x93;
 const KIND_ERROR: u8 = 0xff;
 
 fn encode_body(kind: u8, args: Vec<u8>) -> Vec<u8> {
@@ -597,6 +766,12 @@ pub fn encode_request(req: &Request) -> Vec<u8> {
         Request::Metrics => KIND_METRICS,
         Request::Placement => KIND_PLACEMENT,
         Request::ProjectionLag => KIND_PROJECTION_LAG,
+        Request::CreateIndex { .. } => KIND_CREATE_INDEX,
+        Request::DropIndex { .. } => KIND_DROP_INDEX,
+        Request::ListIndexes { .. } => KIND_LIST_INDEXES,
+        Request::CreateProjection { .. } => KIND_CREATE_PROJECTION,
+        Request::DropProjection { .. } => KIND_DROP_PROJECTION,
+        Request::ListProjections => KIND_LIST_PROJECTIONS,
     };
     let mut args = Vec::new();
     match req {
@@ -606,7 +781,8 @@ pub fn encode_request(req: &Request) -> Vec<u8> {
         | Request::Ready
         | Request::Metrics
         | Request::Placement
-        | Request::ProjectionLag => {}
+        | Request::ProjectionLag
+        | Request::ListProjections => {}
         Request::CreateTable { name } => write_string(&mut args, name),
         Request::Insert { table, records } => {
             write_string(&mut args, table);
@@ -667,6 +843,33 @@ pub fn encode_request(req: &Request) -> Vec<u8> {
             }
             write_opt_bytes(&mut args, cursor);
         }
+        Request::CreateIndex {
+            table,
+            index_id,
+            kind,
+            columns,
+        } => {
+            write_string(&mut args, table);
+            write_uvarint(&mut args, *index_id);
+            write_index_kind(&mut args, *kind);
+            write_columns(&mut args, columns);
+        }
+        Request::DropIndex { table, index_id } => {
+            write_string(&mut args, table);
+            write_uvarint(&mut args, *index_id);
+        }
+        Request::ListIndexes { table } => write_string(&mut args, table),
+        Request::CreateProjection {
+            table,
+            definition,
+            build,
+        } => {
+            write_string(&mut args, table);
+            write_uvarint(&mut args, definition.len() as u64);
+            args.extend_from_slice(definition);
+            args.push(u8::from(*build));
+        }
+        Request::DropProjection { name } => write_string(&mut args, name),
     }
     frame(encode_body(kind, args))
 }
@@ -687,6 +890,12 @@ pub fn encode_response(resp: &Response) -> Vec<u8> {
         Response::Metrics(_) => KIND_METRICS_RES,
         Response::Placement(_) => KIND_PLACEMENT_RES,
         Response::ProjectionLag(_) => KIND_PROJECTION_LAG_RES,
+        Response::IndexCreated { .. } => KIND_INDEX_CREATED,
+        Response::IndexDropped { .. } => KIND_INDEX_DROPPED,
+        Response::Indexes(_) => KIND_INDEXES,
+        Response::ProjectionCreated { .. } => KIND_PROJECTION_CREATED,
+        Response::ProjectionDropped { .. } => KIND_PROJECTION_DROPPED,
+        Response::Projections(_) => KIND_PROJECTIONS,
         Response::Error { .. } => KIND_ERROR,
     };
     let mut args = Vec::new();
@@ -744,6 +953,38 @@ pub fn encode_response(resp: &Response) -> Vec<u8> {
             write_uvarint(&mut args, u64::from(*code));
             write_string(&mut args, message);
         }
+        Response::IndexCreated { index_id } => write_uvarint(&mut args, *index_id),
+        Response::IndexDropped { dropped } => args.push(u8::from(*dropped)),
+        Response::Indexes(indexes) => {
+            write_uvarint(&mut args, indexes.len() as u64);
+            for index in indexes {
+                write_uvarint(&mut args, index.index_id);
+                write_index_kind(&mut args, index.kind);
+                write_columns(&mut args, &index.columns);
+            }
+        }
+        Response::ProjectionCreated { id, rows } => {
+            write_uvarint(&mut args, u64::from(*id));
+            write_uvarint(&mut args, *rows);
+        }
+        Response::ProjectionDropped { dropped } => args.push(u8::from(*dropped)),
+        Response::Projections(projections) => {
+            write_uvarint(&mut args, projections.len() as u64);
+            for projection in projections {
+                write_uvarint(&mut args, u64::from(projection.id));
+                write_string(&mut args, &projection.name);
+                write_string(&mut args, &projection.state);
+                write_u64_vec(&mut args, &projection.source_tables);
+                write_uvarint(&mut args, projection.last_applied_source_commit);
+                write_uvarint(&mut args, projection.pending_changes);
+                write_uvarint(&mut args, projection.failed_update_count);
+                write_uvarint(&mut args, projection.rows);
+                write_uvarint(
+                    &mut args,
+                    zigzag_i64(projection.last_successful_sync_micros),
+                );
+            }
+        }
     }
     frame(encode_body(kind, args))
 }
@@ -769,6 +1010,40 @@ fn decode_request(body: &[u8]) -> Result<Request> {
         KIND_METRICS => Request::Metrics,
         KIND_PLACEMENT => Request::Placement,
         KIND_PROJECTION_LAG => Request::ProjectionLag,
+        KIND_LIST_PROJECTIONS => Request::ListProjections,
+        KIND_CREATE_INDEX => {
+            let table = read_string(body, &mut pos)?;
+            let index_id = read_uvarint(body, &mut pos).map_err(uvarint)?;
+            let kind = read_index_kind(body, &mut pos)?;
+            let columns = read_columns(body, &mut pos)?;
+            Request::CreateIndex {
+                table,
+                index_id,
+                kind,
+                columns,
+            }
+        }
+        KIND_DROP_INDEX => Request::DropIndex {
+            table: read_string(body, &mut pos)?,
+            index_id: read_uvarint(body, &mut pos).map_err(uvarint)?,
+        },
+        KIND_LIST_INDEXES => Request::ListIndexes {
+            table: read_string(body, &mut pos)?,
+        },
+        KIND_CREATE_PROJECTION => {
+            let table = read_string(body, &mut pos)?;
+            let len = checked_len(body, &mut pos, "definition length")?;
+            let definition = take(body, &mut pos, len, "definition")?.to_vec();
+            let build = take_u8(body, &mut pos)? != 0;
+            Request::CreateProjection {
+                table,
+                definition,
+                build,
+            }
+        }
+        KIND_DROP_PROJECTION => Request::DropProjection {
+            name: read_string(body, &mut pos)?,
+        },
         KIND_CREATE_TABLE => Request::CreateTable {
             name: read_string(body, &mut pos)?,
         },
@@ -926,6 +1201,51 @@ fn decode_response(body: &[u8]) -> Result<Response> {
             }
             Response::ProjectionLag(lags)
         }
+        KIND_INDEX_CREATED => Response::IndexCreated {
+            index_id: read_uvarint(body, &mut pos).map_err(uvarint)?,
+        },
+        KIND_INDEX_DROPPED => Response::IndexDropped {
+            dropped: take_u8(body, &mut pos)? != 0,
+        },
+        KIND_INDEXES => {
+            let n = checked_len(body, &mut pos, "index count")?;
+            let mut indexes = Vec::with_capacity(n.min(1024));
+            for _ in 0..n {
+                indexes.push(WireIndex {
+                    index_id: read_uvarint(body, &mut pos).map_err(uvarint)?,
+                    kind: read_index_kind(body, &mut pos)?,
+                    columns: read_columns(body, &mut pos)?,
+                });
+            }
+            Response::Indexes(indexes)
+        }
+        KIND_PROJECTION_CREATED => Response::ProjectionCreated {
+            id: read_uvarint(body, &mut pos).map_err(uvarint)? as u32,
+            rows: read_uvarint(body, &mut pos).map_err(uvarint)?,
+        },
+        KIND_PROJECTION_DROPPED => Response::ProjectionDropped {
+            dropped: take_u8(body, &mut pos)? != 0,
+        },
+        KIND_PROJECTIONS => {
+            let n = checked_len(body, &mut pos, "projection count")?;
+            let mut projections = Vec::with_capacity(n.min(1024));
+            for _ in 0..n {
+                projections.push(WireProjection {
+                    id: read_uvarint(body, &mut pos).map_err(uvarint)? as u32,
+                    name: read_string(body, &mut pos)?,
+                    state: read_string(body, &mut pos)?,
+                    source_tables: read_u64_vec(body, &mut pos)?,
+                    last_applied_source_commit: read_uvarint(body, &mut pos).map_err(uvarint)?,
+                    pending_changes: read_uvarint(body, &mut pos).map_err(uvarint)?,
+                    failed_update_count: read_uvarint(body, &mut pos).map_err(uvarint)?,
+                    rows: read_uvarint(body, &mut pos).map_err(uvarint)?,
+                    last_successful_sync_micros: unzigzag_i64(
+                        read_uvarint(body, &mut pos).map_err(uvarint)?,
+                    ),
+                });
+            }
+            Response::Projections(projections)
+        }
         KIND_ERROR => Response::Error {
             code: read_uvarint(body, &mut pos).map_err(uvarint)? as u16,
             message: read_string(body, &mut pos)?,
@@ -1069,6 +1389,34 @@ mod tests {
         roundtrip_request(Request::Metrics);
         roundtrip_request(Request::Placement);
         roundtrip_request(Request::ProjectionLag);
+        roundtrip_request(Request::ListProjections);
+        roundtrip_request(Request::CreateIndex {
+            table: "users".into(),
+            index_id: 7,
+            kind: IndexKind::Ordered,
+            columns: vec![ColumnId(2), ColumnId(3)],
+        });
+        roundtrip_request(Request::CreateIndex {
+            table: "users".into(),
+            index_id: 0,
+            kind: IndexKind::Hash,
+            columns: vec![ColumnId(2)],
+        });
+        roundtrip_request(Request::DropIndex {
+            table: "users".into(),
+            index_id: 7,
+        });
+        roundtrip_request(Request::ListIndexes {
+            table: "users".into(),
+        });
+        roundtrip_request(Request::CreateProjection {
+            table: "orders".into(),
+            definition: vec![1, 2, 3, 4],
+            build: true,
+        });
+        roundtrip_request(Request::DropProjection {
+            name: "order_flat".into(),
+        });
         roundtrip_request(Request::CreateTable {
             name: "users".into(),
         });
@@ -1161,6 +1509,29 @@ mod tests {
             last_applied_source_commit: 9,
             pending_changes: 2,
             failed_update_count: 1,
+            last_successful_sync_micros: -5,
+        }]));
+        roundtrip_response(Response::IndexCreated { index_id: 7 });
+        roundtrip_response(Response::IndexDropped { dropped: true });
+        roundtrip_response(Response::IndexDropped { dropped: false });
+        roundtrip_response(Response::Indexes(vec![]));
+        roundtrip_response(Response::Indexes(vec![WireIndex {
+            index_id: 3,
+            kind: IndexKind::Ordered,
+            columns: vec![ColumnId(2), ColumnId(4)],
+        }]));
+        roundtrip_response(Response::ProjectionCreated { id: 5, rows: 42 });
+        roundtrip_response(Response::ProjectionDropped { dropped: true });
+        roundtrip_response(Response::Projections(vec![]));
+        roundtrip_response(Response::Projections(vec![WireProjection {
+            id: 5,
+            name: "order_flat".into(),
+            state: "READY".into(),
+            source_tables: vec![10, 20],
+            last_applied_source_commit: 100,
+            pending_changes: 0,
+            failed_update_count: 0,
+            rows: 42,
             last_successful_sync_micros: -5,
         }]));
     }

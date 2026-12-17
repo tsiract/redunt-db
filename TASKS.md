@@ -501,7 +501,7 @@ Then the later milestones:
 - [x] Reorganize `docs/` into two tiers — `docs/inspirations/` (reference research) + `docs/plans/` (our architecture/decisions/experiments/benchmarks) — via `git mv`, and rewrite all relative links (0 broken).
 - [x] `docs/plans/README.md` — plans index + master plan mapping `PLAN.md` §17 deliverables A–F to documents.
 
-## H. Phase 1 work inventory — NOT STARTED (P1.1–P1.6)
+## H. Phase 1 work inventory — IN PROGRESS (P1.1–P1.6)
 
 Legend (unchanged): `[x]` Completed · `[~]` In progress · `[ ]` Not started · `[!]` Blocked.
 
@@ -517,6 +517,14 @@ progress, or blocked. **The existence of a Phase 0 crate, simulator, or isolated
 complete a task** — a task is complete only when it satisfies the Phase 1 completion gate it
 serves and the milestone is accepted.
 
+> **Progress update (P1.1).** P1.1 is **implemented**; every P1.1 task below is `[x]` and its
+> five completion gates (`PLAN.md` §20.5) are met: index and projection DDL work over the wire, a
+> created index is **used** by a later query (proven by a scan-count assertion in
+> `crates/redunt-server/tests/ddl.rs`), a created projection is **incrementally maintained** with
+> lag read from real state, and the CLI/ops surface reflects real indexes and projections. The
+> milestone is **awaiting explicit acceptance** (`PLAN.md` §20.10/§20.11) before P1.2 begins. The
+> "Initial status" statement above is retained as the registration baseline.
+
 ### P1.1 - Full Single-Node End-to-End Integration
 
 Objective: integrate all single-node subsystems so the complete path — wire protocol → shard
@@ -524,18 +532,23 @@ runtime → transactions → indexes → projections → query → ops surface �
 the real components, with no stub or placeholder path remaining. Scope: the single-node process's
 current deferrals (`TASKS.md` §F.5–§F.9; `PLAN.md` §20.5).
 
-- [ ] Commit-time **index-maintenance hook** in the M3 transaction manager, so index DDL over the wire actually maintains indexes on write.
-- [ ] **Index DDL** over the wire (create/drop index) wired to the M3 manager.
-- [ ] **Projection DDL** over the wire (create/drop projection) wired to the projection engine.
-- [ ] Server-side **projection maintenance** invoked from the write path, with lag derived from real state.
-- [ ] **Query planner** plans against the real index set the DDL installed (no silent full scan when an index exists).
-- [ ] **CLI and ops surface** reflect the real database (indexes, projections, lag).
-- [ ] No stub, TODO, or placeholder remains on the integrated path.
+- [x] Commit-time **index-maintenance hook** in the M3 transaction manager, so index DDL over the wire actually maintains indexes on write.
+- [x] **Index DDL** over the wire (create/drop index) wired to the M3 manager.
+- [x] **Projection DDL** over the wire (create/drop projection) wired to the projection engine.
+- [x] Server-side **projection maintenance** invoked from the write path, with lag derived from real state.
+- [x] **Query planner** plans against the real index set the DDL installed (no silent full scan when an index exists).
+- [x] **CLI and ops surface** reflect the real database (indexes, projections, lag).
+- [x] No stub, TODO, or placeholder remains on the integrated path.
 
 **Completion criteria** (`PLAN.md` §20.5): a client can create tables, insert/read/update records,
 **create indexes and projections**, and query, all over the wire; a created index is **used** by a
 subsequent query; a created projection is **incrementally maintained** with lag reported from real
 state; no stub remains; `make check` green; `PLAN.md`/`TASKS.md`/`.checkpoint.md` updated.
+
+> **Status: all five completion criteria are met** (`crates/redunt-server/tests/ddl.rs` proves an
+> index is used via a scan-count assertion and a projection is maintained with real lag; the
+> `redunt-cli` tests prove the operator surface reflects real indexes/projections; no stub remains
+> on the integrated path; `make check` is green). P1.1 awaits **explicit acceptance** before P1.2.
 
 ### P1.2 - Correctness, Reliability and Fault Injection
 

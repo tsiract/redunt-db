@@ -11,7 +11,7 @@
 //!   (insert / update / delete) into the index-entry puts and deletes that must be
 //!   applied atomically with the record version.
 //!
-//! The maintenance output is a [`WriteOp`] list. The manager appends those ops to
+//! The maintenance output is a `WriteOp` list. The manager appends those ops to
 //! the transaction's write-ahead-log frames *and* to the substrate batch, so a
 //! crash can never leave an index entry divergent from the record version that
 //! produced it — recovery replays the index ops identically (IDX-4).
@@ -136,10 +136,7 @@ pub(crate) fn load<S: StorageEngine>(
 
 /// The catalog write that persists `cfg` for `table_id`.
 pub(crate) fn definition_put(table_id: u64, cfg: &IndexConfig) -> WriteOp {
-    WriteOp::Put(
-        definition_key(table_id, cfg.index_id),
-        encode_config(cfg),
-    )
+    WriteOp::Put(definition_key(table_id, cfg.index_id), encode_config(cfg))
 }
 
 /// The catalog delete that removes index `index_id` for `table_id`.
@@ -260,7 +257,10 @@ mod tests {
         let fields = vec![(ColumnId(2), Value::Int(5))];
         let mut ops = Vec::new();
         maintain(&indexes, &id, Some(&fields), Some(&fields), &mut ops).unwrap();
-        assert!(ops.is_empty(), "same value must not churn the index: {ops:?}");
+        assert!(
+            ops.is_empty(),
+            "same value must not churn the index: {ops:?}"
+        );
     }
 
     #[test]

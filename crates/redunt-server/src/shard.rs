@@ -8,13 +8,15 @@
 //! tables are naturally serialised — the optimistic conflict path is exercised
 //! across the runtime's queueing, not by intra-shard parallelism.
 //!
-//! ## Scope (Phase 0 / M6)
+//! ## Scope (Phase 1 / P1.1)
 //!
-//! Records, transactions, queries, and table registration are wired. Index DDL
-//! and projection DDL over the wire are **not** implemented in this milestone:
-//! maintaining an index atomically with a record commit needs a commit-time hook
-//! in the M3 transaction manager, which is the next increment. A table therefore
-//! plans against an empty index set (a correct full scan), never a fabricated one.
+//! Records, transactions, queries, table registration, **index DDL** and
+//! **projection DDL** are all wired end to end. A table plans against the index
+//! set its DDL installed (never a silent full scan when an index exists), and a
+//! write applies its committed-change feed to every `READY` projection on this
+//! shard, so lag is reported from real state. The transaction managers commit
+//! through the change-tracking decorator, which derives the durable feed from the
+//! source commit itself.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -23,21 +25,31 @@ use std::sync::Arc;
 use redunt_core::codec::{read_uvarint, write_uvarint};
 use redunt_core::schema::ColumnId;
 use redunt_core::{RecordId, Value};
-use redunt_index::fnv1a_64;
+use redunt_index::{fnv1a_64, IndexKind};
+use redunt_projection::engine::DEFAULT_MAINTENANCE_LIMIT;
+use redunt_projection::{
+    ChangeTrackingStore, ProjectionDefinition, ProjectionEngine, ProjectionState,
+};
 use redunt_query::{Executor, IndexDescriptor, Predicate, QueryLimits, QuerySpec, SortKey};
 use redunt_storage::keyspace::{catalog_key, prefix_upper_bound, KS_CATALOG};
 use redunt_storage::{RangeSpec, RedbStore, StorageEngine};
 use redunt_tx::{RecoveryReport, TransactionManager, TxError};
 
-use crate::protocol::{CmpOp, ErrorCode, Request, Response, WirePage, WireRecord, WireRow};
+use crate::protocol::{
+    CmpOp, ErrorCode, Request, Response, WireIndex, WirePage, WireProjection, WireRecord, WireRow,
+};
 
 /// Catalog entity discriminator for a table registration.
 const ENTITY_TABLE: u64 = 1;
 
+/// The transaction-manager engine type: the shared substrate decorated so every
+/// committed source change records exactly one durable feed entry.
+type Managed = ChangeTrackingStore<Arc<RedbStore>>;
+
 /// A table hosted by a shard: its stable id and its transaction manager.
 struct TableEntry {
     table_id: u64,
-    manager: TransactionManager<Arc<RedbStore>>,
+    manager: TransactionManager<Managed>,
 }
 
 /// A shard and the tables it hosts.
@@ -130,9 +142,10 @@ impl Shard {
     fn open_manager(
         &self,
         table_id: u64,
-    ) -> Result<(TransactionManager<Arc<RedbStore>>, RecoveryReport), ShardError> {
+    ) -> Result<(TransactionManager<Managed>, RecoveryReport), ShardError> {
         let wal_path = self.dir.join(format!("table-{table_id}.wal"));
-        let (manager, report) = TransactionManager::open(self.engine.clone(), &wal_path, table_id)?;
+        let engine = ChangeTrackingStore::new(self.engine.clone());
+        let (manager, report) = TransactionManager::open(engine, &wal_path, table_id)?;
         Ok((manager, report))
     }
 
@@ -173,6 +186,21 @@ impl Shard {
                 limit,
                 cursor,
             } => self.query(&table, &predicate, &sort, limit, cursor),
+            Request::CreateIndex {
+                table,
+                index_id,
+                kind,
+                columns,
+            } => self.create_index(&table, index_id, kind, columns),
+            Request::DropIndex { table, index_id } => self.drop_index(&table, index_id),
+            Request::ListIndexes { table } => self.list_indexes(&table),
+            Request::CreateProjection {
+                table,
+                definition,
+                build,
+            } => self.create_projection(&table, &definition, build),
+            Request::DropProjection { name } => self.drop_projection(&name),
+            Request::ListProjections => self.list_projections(),
         };
         match outcome {
             Ok(resp) => resp,
@@ -217,6 +245,7 @@ impl Shard {
             ids.push(tx.insert(fields)?);
         }
         tx.commit()?;
+        self.maintain_projections();
         Ok(Response::Inserted(ids))
     }
 
@@ -236,6 +265,7 @@ impl Shard {
         let mut tx = entry.manager.begin();
         tx.update(id, fields)?;
         tx.commit()?;
+        self.maintain_projections();
         Ok(Response::Updated)
     }
 
@@ -244,6 +274,7 @@ impl Shard {
         let mut tx = entry.manager.begin();
         tx.delete(id)?;
         tx.commit()?;
+        self.maintain_projections();
         Ok(Response::Deleted)
     }
 
@@ -276,10 +307,20 @@ impl Shard {
             snapshot_ts: None,
             limits: self.limits,
         };
-        // No index DDL yet, so an empty descriptor set plans a (correct) full
-        // scan; the executor reads the same committed substrate the manager
-        // writes, because every table's manager shares this shard's engine.
-        let descriptor: Vec<IndexDescriptor> = Vec::new();
+        // Plan against the index set this table's DDL actually installed, so a
+        // usable index is always used — never a silent full scan. The executor
+        // reads the same committed substrate the manager writes, because every
+        // table's manager shares this shard's engine.
+        let descriptor: Vec<IndexDescriptor> = entry
+            .manager
+            .indexes()
+            .into_iter()
+            .map(|cfg| IndexDescriptor {
+                index_id: cfg.index_id,
+                kind: cfg.kind,
+                columns: cfg.columns,
+            })
+            .collect();
         let executor = Executor::with_indexes(&*self.engine, descriptor);
         let page = executor.execute(&spec)?;
         Ok(Response::Page(WirePage {
@@ -295,6 +336,155 @@ impl Shard {
             scanned: page.scanned,
         }))
     }
+
+    // --- index DDL ------------------------------------------------------------
+
+    /// The engine the projection subsystem operates over: the same shared
+    /// substrate the transaction managers write, so a projection reads the real
+    /// source records and the durable change feed this shard's managers derive.
+    fn projection_engine(&self) -> ProjectionEngine<Arc<RedbStore>> {
+        ProjectionEngine::new(self.engine.clone())
+    }
+
+    /// Declare (or, with `index_id == 0`, allocate and declare) a secondary index
+    /// on `table` and backfill it over rows that already exist.
+    fn create_index(
+        &self,
+        table: &str,
+        index_id: u64,
+        kind: IndexKind,
+        columns: Vec<ColumnId>,
+    ) -> Result<Response, ShardError> {
+        let entry = self.entry(table)?;
+        let index_id = if index_id == 0 {
+            next_free_index_id(&entry.manager)
+        } else {
+            index_id
+        };
+        entry.manager.create_index(index_id, kind, columns)?;
+        Ok(Response::IndexCreated { index_id })
+    }
+
+    /// Drop an index and every entry it owns.
+    fn drop_index(&self, table: &str, index_id: u64) -> Result<Response, ShardError> {
+        let entry = self.entry(table)?;
+        let dropped = entry.manager.drop_index(index_id)?;
+        Ok(Response::IndexDropped { dropped })
+    }
+
+    /// List the secondary indexes declared on `table`.
+    fn list_indexes(&self, table: &str) -> Result<Response, ShardError> {
+        let entry = self.entry(table)?;
+        let indexes = entry
+            .manager
+            .indexes()
+            .into_iter()
+            .map(|cfg| WireIndex {
+                index_id: cfg.index_id,
+                kind: cfg.kind,
+                columns: cfg.columns,
+            })
+            .collect();
+        Ok(Response::Indexes(indexes))
+    }
+
+    // --- projection DDL -------------------------------------------------------
+
+    /// Apply every committed source change to each `READY` projection on this
+    /// shard, so lag reflects real state after a write.
+    ///
+    /// Best-effort: the source commit is already durable, so a projection
+    /// maintenance failure must not fail the client's write — it surfaces as that
+    /// projection's lag instead.
+    fn maintain_projections(&self) {
+        let engine = self.projection_engine();
+        let Ok(entries) = engine.catalog().list() else {
+            return;
+        };
+        for entry in entries {
+            if entry.state == ProjectionState::Ready {
+                let _ = engine.maintain(entry.id, DEFAULT_MAINTENANCE_LIMIT);
+            }
+        }
+    }
+
+    /// Create a projection from its encoded definition, optionally backfilling it.
+    /// `table` is the anchor table, used only for routing and the build horizon.
+    fn create_projection(
+        &self,
+        table: &str,
+        definition: &[u8],
+        build: bool,
+    ) -> Result<Response, ShardError> {
+        let anchor_ts = self.entry(table)?.manager.visible_ts();
+        let engine = self.projection_engine();
+        let mut def = ProjectionDefinition::decode(definition)?;
+        let id = engine.catalog().allocate_id()?;
+        def.id = id;
+        def.version = 1;
+        engine.catalog().create(&def)?;
+        let rows = if build {
+            engine.build(id, anchor_ts)?.rows
+        } else {
+            0
+        };
+        Ok(Response::ProjectionCreated { id: id.0, rows })
+    }
+
+    /// Drop a projection by name, reclaiming its catalog metadata. Returns
+    /// `dropped: false` when this shard hosts no such projection (so a broadcast
+    /// to every shard can report the first that had it).
+    fn drop_projection(&self, name: &str) -> Result<Response, ShardError> {
+        let engine = self.projection_engine();
+        let catalog = engine.catalog();
+        let id = match catalog.entry_by_name(name) {
+            Ok(entry) => entry.id,
+            Err(redunt_projection::Error::NotFound(_)) => {
+                return Ok(Response::ProjectionDropped { dropped: false });
+            }
+            Err(err) => return Err(err.into()),
+        };
+        catalog.delete(id)?;
+        Ok(Response::ProjectionDropped { dropped: true })
+    }
+
+    /// Enumerate this shard's projections with their real state, row count and lag.
+    fn list_projections(&self) -> Result<Response, ShardError> {
+        let engine = self.projection_engine();
+        let catalog = engine.catalog();
+        let mut out = Vec::new();
+        for entry in catalog.list()? {
+            let def = catalog.definition(entry.id)?;
+            let lag = engine.lag(entry.id)?;
+            let rows = if entry.state == ProjectionState::Ready {
+                engine.scan_rows(entry.id, usize::MAX)?.len() as u64
+            } else {
+                0
+            };
+            out.push(WireProjection {
+                id: entry.id.0,
+                name: entry.name.as_str().to_string(),
+                state: entry.state.as_str().to_string(),
+                source_tables: def.source_tables(),
+                last_applied_source_commit: lag.last_applied_source_commit,
+                pending_changes: lag.pending_changes,
+                failed_update_count: lag.failed_update_count,
+                rows,
+                last_successful_sync_micros: lag.last_successful_sync_micros,
+            });
+        }
+        Ok(Response::Projections(out))
+    }
+}
+
+/// The next unused secondary-index id on `manager`, starting at 1.
+fn next_free_index_id(manager: &TransactionManager<Managed>) -> u64 {
+    manager
+        .indexes()
+        .iter()
+        .map(|cfg| cfg.index_id)
+        .max()
+        .map_or(1, |max| max.saturating_add(1).max(1))
 }
 
 /// A shard-level error, mapped to a [`Response::Error`].
@@ -312,6 +502,9 @@ pub enum ShardError {
     /// A query failure.
     #[error("query: {0}")]
     Query(#[from] redunt_query::Error),
+    /// A projection-engine failure.
+    #[error("projection: {0}")]
+    Projection(#[from] redunt_projection::Error),
     /// A filesystem failure creating the shard directory.
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
@@ -335,6 +528,15 @@ impl ShardError {
             ShardError::Query(redunt_query::Error::Unsupported(_))
             | ShardError::Query(redunt_query::Error::InvalidQuery(_))
             | ShardError::Query(redunt_query::Error::InvalidCursor(_)) => ErrorCode::BadRequest,
+            ShardError::Projection(redunt_projection::Error::NotFound(_)) => ErrorCode::NotFound,
+            ShardError::Projection(redunt_projection::Error::AlreadyExists(_)) => {
+                ErrorCode::Conflict
+            }
+            ShardError::Projection(redunt_projection::Error::InvalidDefinition(_))
+            | ShardError::Projection(redunt_projection::Error::InvalidState(_))
+            | ShardError::Projection(redunt_projection::Error::Unsupported(_)) => {
+                ErrorCode::BadRequest
+            }
             _ => ErrorCode::Internal,
         };
         Response::Error {

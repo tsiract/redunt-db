@@ -5,8 +5,10 @@
 //! - **Talk to a running `redunt-server`** over the same length-prefixed,
 //!   CRC-checked wire protocol the server speaks — liveness (`ping`), health,
 //!   readiness, the Prometheus `metrics` exposition, and the operator
-//!   inspection views (`placement`, `proj-lag`, `tables`). Every value printed
-//!   is the server's real response; the CLI never fabricates state.
+//!   inspection views (`placement`, `proj-lag`, `tables`, `indexes`,
+//!   `projections`) plus the index/projection DDL an operator drives
+//!   (`create-index`, `drop-index`, `drop-projection`). Every value printed is
+//!   the server's real response; the CLI never fabricates state.
 //! - **Run local backup/restore** over a data directory using
 //!   [`redunt_ops`] (a streaming, CRC-checked container), so an
 //!   operator can snapshot or restore a stopped instance.
@@ -17,6 +19,8 @@
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 
+use redunt_core::schema::ColumnId;
+use redunt_index::IndexKind;
 use redunt_ops::{backup_dir, restore_dir, OpsError};
 use redunt_server::config::{ConfigError, ServerConfig};
 use redunt_server::protocol::{read_response, write_request, ProtocolError, Request, Response};
@@ -34,15 +38,22 @@ SERVER COMMANDS (talk to a running redunt-server):
     ready                      Readiness (real process checks)
     metrics                    Prometheus text exposition
     placement                  Table → shard placement
-    proj-lag                   Maintained projections and their lag
     tables                     List tables
+    indexes    --table <t>                    List a table's secondary indexes
+    create-index --table <t> --columns <ids>
+                 [--kind ordered|hash] [--id <n>]  Declare a secondary index
+    drop-index --table <t> --id <n>          Drop a secondary index
+    projections                List maintained projections (state, rows, lag)
+    proj-lag                   Maintained projections and their lag
+    drop-projection --name <n> Drop a projection
 
 LOCAL COMMANDS:
     backup  --dir <data_dir> --out <archive>   Snapshot a data directory
     restore --archive <archive> --dir <dir>    Restore into a data directory
 
 OPTIONS:
-    --addr <host:port>   Server address (default: DEV_BIND/DEV_PORT env)";
+    --addr <host:port>   Server address (default: DEV_BIND/DEV_PORT env)
+    --columns is a comma-separated list of numeric column ids (e.g. 2,3)";
 
 /// A parsed CLI command.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,6 +72,26 @@ pub enum Command {
     ProjectionLag { addr: SocketAddr },
     /// List tables.
     Tables { addr: SocketAddr },
+    /// List a table's declared secondary indexes.
+    Indexes { addr: SocketAddr, table: String },
+    /// Declare a secondary index on a table (`index_id` 0 = allocate).
+    CreateIndex {
+        addr: SocketAddr,
+        table: String,
+        index_id: u64,
+        kind: IndexKind,
+        columns: Vec<ColumnId>,
+    },
+    /// Drop a secondary index.
+    DropIndex {
+        addr: SocketAddr,
+        table: String,
+        index_id: u64,
+    },
+    /// List every maintained projection (state, rows, lag).
+    Projections { addr: SocketAddr },
+    /// Drop a projection by name.
+    DropProjection { addr: SocketAddr, name: String },
     /// Snapshot a data directory to an archive.
     Backup { dir: PathBuf, out: PathBuf },
     /// Restore an archive into a data directory.
@@ -122,6 +153,36 @@ pub fn parse(args: &[String]) -> Result<Command> {
         }),
         "tables" => Ok(Command::Tables {
             addr: resolve_addr(args)?,
+        }),
+        "indexes" => Ok(Command::Indexes {
+            addr: resolve_addr(args)?,
+            table: required_flag(args, "--table")?,
+        }),
+        "create-index" => Ok(Command::CreateIndex {
+            addr: resolve_addr(args)?,
+            table: required_flag(args, "--table")?,
+            index_id: match optional_flag(args, "--id")? {
+                Some(raw) => raw
+                    .parse()
+                    .map_err(|_| CliError::Usage(format!("invalid --id: {raw}")))?,
+                None => 0,
+            },
+            kind: parse_index_kind(optional_flag(args, "--kind")?)?,
+            columns: parse_columns(&required_flag(args, "--columns")?)?,
+        }),
+        "drop-index" => Ok(Command::DropIndex {
+            addr: resolve_addr(args)?,
+            table: required_flag(args, "--table")?,
+            index_id: required_flag(args, "--id")?
+                .parse()
+                .map_err(|_| CliError::Usage("--id must be a numeric index id".into()))?,
+        }),
+        "projections" => Ok(Command::Projections {
+            addr: resolve_addr(args)?,
+        }),
+        "drop-projection" => Ok(Command::DropProjection {
+            addr: resolve_addr(args)?,
+            name: required_flag(args, "--name")?,
         }),
         "backup" => Ok(Command::Backup {
             dir: required_flag(args, "--dir")?.into(),
@@ -208,6 +269,77 @@ pub fn execute(cmd: Command) -> Result<String> {
             }
             other => Err(unexpected(other)),
         },
+        Command::Indexes { addr, table } => match call(addr, &Request::ListIndexes { table })? {
+            Response::Indexes(indexes) => {
+                if indexes.is_empty() {
+                    return Ok("no indexes\n".to_string());
+                }
+                let mut out = String::new();
+                for ix in indexes {
+                    let cols = ix
+                        .columns
+                        .iter()
+                        .map(|c| c.0.to_string())
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    out.push_str(&format!(
+                        "index {} {} ({cols})\n",
+                        ix.index_id,
+                        index_kind_str(ix.kind)
+                    ));
+                }
+                Ok(out)
+            }
+            other => Err(unexpected(other)),
+        },
+        Command::CreateIndex {
+            addr,
+            table,
+            index_id,
+            kind,
+            columns,
+        } => match call(
+            addr,
+            &Request::CreateIndex {
+                table,
+                index_id,
+                kind,
+                columns,
+            },
+        )? {
+            Response::IndexCreated { index_id } => Ok(format!("created index {index_id}\n")),
+            other => Err(unexpected(other)),
+        },
+        Command::DropIndex {
+            addr,
+            table,
+            index_id,
+        } => match call(addr, &Request::DropIndex { table, index_id })? {
+            Response::IndexDropped { dropped } => Ok(format!("dropped: {dropped}\n")),
+            other => Err(unexpected(other)),
+        },
+        Command::Projections { addr } => match call(addr, &Request::ListProjections)? {
+            Response::Projections(projections) => {
+                if projections.is_empty() {
+                    return Ok("no maintained projections\n".to_string());
+                }
+                let mut out = String::new();
+                for p in projections {
+                    out.push_str(&format!(
+                        "projection {} {}: state={} rows={} pending_changes={} failed_update_count={}\n",
+                        p.id, p.name, p.state, p.rows, p.pending_changes, p.failed_update_count
+                    ));
+                }
+                Ok(out)
+            }
+            other => Err(unexpected(other)),
+        },
+        Command::DropProjection { addr, name } => {
+            match call(addr, &Request::DropProjection { name })? {
+                Response::ProjectionDropped { dropped } => Ok(format!("dropped: {dropped}\n")),
+                other => Err(unexpected(other)),
+            }
+        }
     }
 }
 
@@ -265,6 +397,44 @@ fn required_flag(args: &[String], name: &str) -> Result<String> {
     optional_flag(args, name)?.ok_or_else(|| CliError::Usage(format!("missing {name}")))
 }
 
+/// Parse the optional `--kind` flag into an [`IndexKind`] (default: ordered).
+fn parse_index_kind(raw: Option<String>) -> Result<IndexKind> {
+    match raw.as_deref() {
+        None | Some("ordered") => Ok(IndexKind::Ordered),
+        Some("hash") => Ok(IndexKind::Hash),
+        Some(other) => Err(CliError::Usage(format!(
+            "unknown --kind {other:?} (expected ordered or hash)"
+        ))),
+    }
+}
+
+/// Parse a comma-separated list of numeric column ids (e.g. `2,3`).
+fn parse_columns(raw: &str) -> Result<Vec<ColumnId>> {
+    let mut columns = Vec::new();
+    for part in raw.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let id = part
+            .parse()
+            .map_err(|_| CliError::Usage(format!("invalid column id: {part}")))?;
+        columns.push(ColumnId(id));
+    }
+    if columns.is_empty() {
+        return Err(CliError::Usage("--columns names no columns".into()));
+    }
+    Ok(columns)
+}
+
+/// The lowercase wire name of an [`IndexKind`].
+fn index_kind_str(kind: IndexKind) -> &'static str {
+    match kind {
+        IndexKind::Hash => "hash",
+        IndexKind::Ordered => "ordered",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,5 +479,134 @@ mod tests {
             CliError::Usage(_)
         ));
         assert_eq!(parse(&[]).unwrap(), Command::Help);
+    }
+
+    #[test]
+    fn parses_index_and_projection_commands() {
+        let addr: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        assert_eq!(
+            parse(&[
+                "create-index".into(),
+                "--table".into(),
+                "users".into(),
+                "--columns".into(),
+                "2,3".into(),
+                "--kind".into(),
+                "hash".into(),
+                "--addr".into(),
+                "127.0.0.1:9".into(),
+            ])
+            .unwrap(),
+            Command::CreateIndex {
+                addr,
+                table: "users".into(),
+                index_id: 0,
+                kind: IndexKind::Hash,
+                columns: vec![ColumnId(2), ColumnId(3)],
+            }
+        );
+        // Default kind is ordered; `--id` is honored.
+        assert_eq!(
+            parse(&[
+                "create-index".into(),
+                "--table".into(),
+                "t".into(),
+                "--columns".into(),
+                "7".into(),
+                "--id".into(),
+                "4".into(),
+                "--addr".into(),
+                "127.0.0.1:9".into(),
+            ])
+            .unwrap(),
+            Command::CreateIndex {
+                addr,
+                table: "t".into(),
+                index_id: 4,
+                kind: IndexKind::Ordered,
+                columns: vec![ColumnId(7)],
+            }
+        );
+        assert_eq!(
+            parse(&[
+                "indexes".into(),
+                "--table".into(),
+                "t".into(),
+                "--addr".into(),
+                "127.0.0.1:9".into()
+            ])
+            .unwrap(),
+            Command::Indexes {
+                addr,
+                table: "t".into()
+            }
+        );
+        assert_eq!(
+            parse(&[
+                "drop-index".into(),
+                "--table".into(),
+                "t".into(),
+                "--id".into(),
+                "1".into(),
+                "--addr".into(),
+                "127.0.0.1:9".into()
+            ])
+            .unwrap(),
+            Command::DropIndex {
+                addr,
+                table: "t".into(),
+                index_id: 1
+            }
+        );
+        assert_eq!(
+            parse(&["projections".into(), "--addr".into(), "127.0.0.1:9".into()]).unwrap(),
+            Command::Projections { addr }
+        );
+        assert_eq!(
+            parse(&[
+                "drop-projection".into(),
+                "--name".into(),
+                "p".into(),
+                "--addr".into(),
+                "127.0.0.1:9".into()
+            ])
+            .unwrap(),
+            Command::DropProjection {
+                addr,
+                name: "p".into()
+            }
+        );
+    }
+
+    #[test]
+    fn index_flag_validation_rejects_bad_input() {
+        assert!(matches!(
+            parse(&["create-index".into(), "--table".into(), "t".into()]).unwrap_err(),
+            CliError::Usage(_)
+        ));
+        assert!(matches!(
+            parse(&[
+                "create-index".into(),
+                "--table".into(),
+                "t".into(),
+                "--columns".into(),
+                "2".into(),
+                "--kind".into(),
+                "btree".into(),
+            ])
+            .unwrap_err(),
+            CliError::Usage(_)
+        ));
+        assert!(matches!(
+            parse(&[
+                "create-index".into(),
+                "--table".into(),
+                "t".into(),
+                "--columns".into(),
+                "x".into(),
+            ])
+            .unwrap_err(),
+            CliError::Usage(_)
+        ));
     }
 }

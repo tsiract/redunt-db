@@ -24,7 +24,9 @@ use redunt_tx::RecoveryReport;
 
 use crate::config::ServerConfig;
 use crate::observability::Observability;
-use crate::protocol::{read_request, write_response, ErrorCode, HealthInfo, Request, Response};
+use crate::protocol::{
+    read_request, write_response, ErrorCode, HealthInfo, Request, Response, WireLag, WireProjection,
+};
 use crate::shard::{accumulate_recovery, shard_for, Shard};
 
 /// One unit of work sent to a shard thread, with the channel it must reply on.
@@ -92,10 +94,19 @@ impl Runtime {
             Request::Ready => (Response::Ready(self.readiness()), false, false),
             Request::Metrics => (Response::Metrics(self.observability.render()), false, false),
             Request::Placement => (Response::Placement(self.placement()), false, false),
+            // Projections span shards, so lag and listing are answered by asking
+            // every shard for what it actually hosts, then aggregating.
             Request::ProjectionLag => {
-                // A single-node runtime maintains no projections, so this is an
-                // explicit empty list — never fabricated entries.
-                (Response::ProjectionLag(Vec::new()), false, false)
+                (Response::ProjectionLag(self.projection_lag()), false, false)
+            }
+            Request::ListProjections => {
+                (Response::Projections(self.list_projections()), false, false)
+            }
+            // A drop carries no table to route on; broadcast so the owning shard
+            // reclaims the projection.
+            Request::DropProjection { name } => {
+                let dropped = self.drop_projection(&name);
+                (Response::ProjectionDropped { dropped }, true, false)
             }
             req => {
                 let is_write = is_write(&req);
@@ -208,6 +219,52 @@ impl Runtime {
         }
         out
     }
+
+    /// Every projection on every shard, aggregated into one view reflecting what
+    /// each shard actually hosts.
+    fn list_projections(&self) -> Vec<WireProjection> {
+        let mut projections = Vec::new();
+        for index in 0..self.shards.len() {
+            if let Response::Projections(mut hosted) =
+                self.send_to_shard(index, Request::ListProjections)
+            {
+                projections.append(&mut hosted);
+            }
+        }
+        projections.sort_by_key(|p| p.id);
+        projections.dedup_by_key(|p| p.id);
+        projections
+    }
+
+    /// Projection lag derived from every shard's real projection state.
+    fn projection_lag(&self) -> Vec<WireLag> {
+        self.list_projections()
+            .into_iter()
+            .map(|p| WireLag {
+                name: p.name,
+                last_applied_source_commit: p.last_applied_source_commit,
+                pending_changes: p.pending_changes,
+                failed_update_count: p.failed_update_count,
+                last_successful_sync_micros: p.last_successful_sync_micros,
+            })
+            .collect()
+    }
+
+    /// Drop `name` from whichever shard hosts it, reporting whether it existed.
+    fn drop_projection(&self, name: &str) -> bool {
+        let mut dropped = false;
+        for index in 0..self.shards.len() {
+            if let Response::ProjectionDropped { dropped: d } = self.send_to_shard(
+                index,
+                Request::DropProjection {
+                    name: name.to_string(),
+                },
+            ) {
+                dropped |= d;
+            }
+        }
+        dropped
+    }
 }
 
 /// The table a request targets, if any (`None` for runtime-wide requests).
@@ -218,14 +275,20 @@ fn route_table(req: &Request) -> Option<&str> {
         | Request::Get { table, .. }
         | Request::Update { table, .. }
         | Request::Delete { table, .. }
-        | Request::Query { table, .. } => Some(table),
+        | Request::Query { table, .. }
+        | Request::CreateIndex { table, .. }
+        | Request::DropIndex { table, .. }
+        | Request::ListIndexes { table }
+        | Request::CreateProjection { table, .. } => Some(table),
         Request::Ping
         | Request::Health
         | Request::ListTables
         | Request::Ready
         | Request::Metrics
         | Request::Placement
-        | Request::ProjectionLag => None,
+        | Request::ProjectionLag
+        | Request::ListProjections
+        | Request::DropProjection { .. } => None,
     }
 }
 
@@ -237,6 +300,10 @@ fn is_write(req: &Request) -> bool {
             | Request::Insert { .. }
             | Request::Update { .. }
             | Request::Delete { .. }
+            | Request::CreateIndex { .. }
+            | Request::DropIndex { .. }
+            | Request::CreateProjection { .. }
+            | Request::DropProjection { .. }
     )
 }
 

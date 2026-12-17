@@ -42,6 +42,9 @@ pub struct CommitOutcome {
     pub records_written: usize,
 }
 
+/// The encoded `(version_key, value)` pairs a commit persists to the substrate.
+pub(crate) type EncodedKvs = Vec<(Vec<u8>, Vec<u8>)>;
+
 /// The materialised form of one buffered write, for commit-time index
 /// maintenance: the record's identity and the field values of the version being
 /// written, or `None` when the write is a tombstone.
@@ -201,10 +204,7 @@ impl<'a, S: StorageEngine> Transaction<'a, S> {
 
     /// Materialise the encoded `(version_key, value)` pairs to persist at commit,
     /// alongside the per-record field view the index-maintenance hook consumes.
-    pub(crate) fn into_kvs(
-        self,
-        commit_ts: u64,
-    ) -> Result<(Vec<(Vec<u8>, Vec<u8>)>, Vec<WrittenRecord>)> {
+    pub(crate) fn into_kvs(self, commit_ts: u64) -> Result<(EncodedKvs, Vec<WrittenRecord>)> {
         let mut kvs = Vec::with_capacity(self.writes.len());
         let mut written = Vec::with_capacity(self.writes.len());
         for (id, pending) in self.writes {

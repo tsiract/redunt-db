@@ -800,6 +800,8 @@ dependencies = [
 name = "redunt-cli"
 version = "0.0.0"
 dependencies = [
+ "redunt-core",
+ "redunt-index",
  "redunt-ops",
  "redunt-server",
  "tempfile",
@@ -899,6 +901,7 @@ dependencies = [
  "redunt-core",
  "redunt-index",
  "redunt-ops",
+ "redunt-projection",
  "redunt-query",
  "redunt-storage",
  "redunt-tx",

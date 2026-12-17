@@ -6,7 +6,11 @@ use std::net::SocketAddr;
 use std::thread;
 
 use redunt_cli::{execute, parse, Command};
+use redunt_core::schema::ColumnId;
+use redunt_core::Value;
+use redunt_index::IndexKind;
 use redunt_server::config::ServerConfig;
+use redunt_server::protocol::{read_response, write_request, Request};
 use redunt_server::runtime::Server;
 
 /// Boot a server on an ephemeral port and return its address. The accept loop is
@@ -50,6 +54,70 @@ fn cli_commands_against_a_live_server() {
 
     // No tables yet, so `tables` prints nothing (but succeeds).
     assert_eq!(execute(Command::Tables { addr }).unwrap(), "");
+}
+
+#[test]
+fn cli_reflects_and_drives_index_ddl() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let addr = boot(tmp.path(), 1);
+
+    // Seed a table with one row and one index through the raw protocol.
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    let mut send = |req: &Request| {
+        write_request(&mut s, req).unwrap();
+        read_response(&mut s).unwrap().unwrap()
+    };
+    let _ = send(&Request::CreateTable {
+        name: "users".into(),
+    });
+    let _ = send(&Request::Insert {
+        table: "users".into(),
+        records: vec![vec![(ColumnId(2), Value::Int(7))]],
+    });
+    let _ = send(&Request::CreateIndex {
+        table: "users".into(),
+        index_id: 0,
+        kind: IndexKind::Ordered,
+        columns: vec![ColumnId(2)],
+    });
+
+    // `indexes` reflects the real, server-allocated index.
+    let out = execute(Command::Indexes {
+        addr,
+        table: "users".into(),
+    })
+    .unwrap();
+    assert!(out.contains("index 1 ordered (2)"), "unexpected: {out}");
+    assert_eq!(
+        execute(Command::Projections { addr }).unwrap().trim(),
+        "no maintained projections"
+    );
+
+    // The CLI can create and drop an index too.
+    let created = execute(Command::CreateIndex {
+        addr,
+        table: "users".into(),
+        index_id: 0,
+        kind: IndexKind::Hash,
+        columns: vec![ColumnId(3)],
+    })
+    .unwrap();
+    assert!(created.contains("created index 2"), "unexpected: {created}");
+    let dropped = execute(Command::DropIndex {
+        addr,
+        table: "users".into(),
+        index_id: 2,
+    })
+    .unwrap();
+    assert!(dropped.contains("dropped: true"), "unexpected: {dropped}");
+
+    // Dropping a projection that does not exist is a clean `false`, not an error.
+    let none = execute(Command::DropProjection {
+        addr,
+        name: "ghost".into(),
+    })
+    .unwrap();
+    assert!(none.contains("dropped: false"), "unexpected: {none}");
 }
 
 #[test]

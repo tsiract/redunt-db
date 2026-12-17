@@ -12,12 +12,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use redunt_core::codec::write_uvarint;
 use redunt_core::record::Record;
 use redunt_core::schema::ColumnId;
-use redunt_core::RecordId;
+use redunt_core::{RecordId, Value};
 use redunt_index::IndexKind;
 use redunt_storage::engine::{RangeSpec, StorageEngine, WriteBatch};
-use redunt_storage::keyspace::{prefix_upper_bound, record_prefix, record_version_key};
+use redunt_storage::keyspace::{
+    parse_record_version_key, prefix_upper_bound, record_prefix, record_version_key, KS_RECORD,
+};
 use redunt_storage::record_store::DEFAULT_MAX_RECORD_BYTES;
 
 use crate::error::{Result, TxError};
@@ -53,6 +56,9 @@ fn now_micros() -> u64 {
         .map(|d| d.as_micros() as u64)
         .unwrap_or(0)
 }
+
+/// A live record's identity and its current field tuples, for index backfill.
+type LiveRecord = (RecordId, Vec<(ColumnId, Value)>);
 
 /// A single-node transactional store over one table of MVCC records.
 ///
@@ -134,12 +140,13 @@ impl<S: StorageEngine> TransactionManager<S> {
             .collect()
     }
 
-    /// Declare a secondary index over `columns` (leading component first) and
-    /// persist its definition so it survives a restart.
+    /// Declare a secondary index over `columns` (leading component first),
+    /// persist its definition, and **backfill** every row already visible.
     ///
-    /// Persisting the definition does **not** backfill existing rows: as with an
-    /// index created before any write, entries are maintained from the next
-    /// commit onward. Re-declaring an identical definition is idempotent.
+    /// The definition and the backfilled entries are applied in one atomic batch,
+    /// so an index is complete from the moment it exists: a query planned against
+    /// it can never miss a pre-existing record. Re-declaring an identical
+    /// definition is idempotent (the entries are rewritten to the same keys).
     pub fn create_index(
         &self,
         index_id: u64,
@@ -147,19 +154,67 @@ impl<S: StorageEngine> TransactionManager<S> {
         columns: Vec<ColumnId>,
     ) -> Result<()> {
         if columns.is_empty() {
-            return Err(TxError::Catalog(format!("index {index_id} names no columns")));
+            return Err(TxError::Catalog(format!(
+                "index {index_id} names no columns"
+            )));
         }
         let cfg = IndexConfig {
             index_id,
             kind,
             columns,
         };
-        apply_ops(&self.engine, vec![index::definition_put(self.table_id, &cfg)])?;
+        let snapshot_ts = self.visible_ts();
+        let mut ops = vec![index::definition_put(self.table_id, &cfg)];
+        for (id, fields) in self.live_records(snapshot_ts)? {
+            index::maintain(
+                std::slice::from_ref(&cfg),
+                &id,
+                None,
+                Some(&fields),
+                &mut ops,
+            )?;
+        }
+        apply_ops(&self.engine, ops)?;
         self.indexes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(index_id, cfg);
         Ok(())
+    }
+
+    /// Every record visible at `snapshot_ts` for this table, as `(id, fields)`,
+    /// in ascending record-id order — the rows a newly created index backfills.
+    fn live_records(&self, snapshot_ts: u64) -> Result<Vec<LiveRecord>> {
+        let mut prefix = Vec::with_capacity(1 + 5);
+        prefix.push(KS_RECORD);
+        write_uvarint(&mut prefix, self.table_id);
+        let end = prefix_upper_bound(&prefix)
+            .ok_or_else(|| TxError::Catalog("record prefix has no upper bound".into()))?;
+        let entries = self
+            .engine
+            .scan(&RangeSpec::bounded(prefix, end, usize::MAX))?;
+        let mut out = Vec::new();
+        let mut taken: Option<RecordId> = None;
+        for (key, value) in entries {
+            let Some((_table, id, ts)) = parse_record_version_key(&key) else {
+                continue;
+            };
+            // Version keys are newest-first, so the first version at or below the
+            // snapshot is the visible one; older versions of the same id are
+            // already settled and skipped.
+            if taken == Some(id) {
+                continue;
+            }
+            if ts > snapshot_ts {
+                continue;
+            }
+            taken = Some(id);
+            let record = Record::decode(&value)?;
+            if !record.is_tombstone() {
+                out.push((id, record.fields));
+            }
+        }
+        Ok(out)
     }
 
     /// Remove index `index_id`: its catalog definition **and** every entry it

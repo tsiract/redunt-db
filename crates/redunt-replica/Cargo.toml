@@ -4,11 +4,17 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "ReduntDB replication feasibility (WS8/M8): a per-partition log-shipping harness (quorum commit, leader failover, snapshot-vs-incremental catch-up) and an encoded consistency/durability contract. A simulator, not a consensus implementation (ADR-007 / replication.md)."
+description = "ReduntDB replication (WS8/M8 + P1.5d): a per-partition log-shipping harness (quorum commit, leader failover, snapshot-vs-incremental catch-up), an encoded consistency/durability contract, and the real per-partition Raft path driven by the established etcd-io/raft state machine (never a bespoke implementation — ADR-007 / replication.md)."
 
 [dependencies]
 redunt-partition = { path = "../redunt-partition" }
 thiserror = { workspace = true }
+# The established consensus library that provides the real Raft protocol
+# (P1.5d). Never a bespoke implementation (replication.md §10).
+raft = { workspace = true }
+slog = { workspace = true }
+# Decoding committed configuration-change entries (raft's protobuf messages).
+protobuf = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

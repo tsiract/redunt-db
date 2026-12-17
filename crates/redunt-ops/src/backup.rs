@@ -20,6 +20,8 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
+use redunt_core::fault::{self, FaultPoint};
+
 use crate::error::{OpsError, Result};
 
 /// Archive magic (8 bytes): identifies a ReduntDB backup and rejects other files.
@@ -75,6 +77,10 @@ pub fn backup_dir(src: &Path, out: &Path) -> Result<BackupStats> {
 
         let len = fs::metadata(path)?.len();
         writer.write_all(&len.to_le_bytes())?;
+
+        // A crash here models an interrupted backup: the archive is left mid-entry
+        // (framing written, content absent), which restore must reject.
+        fault::fire(FaultPoint::DuringBackup);
 
         let mut reader = BufReader::new(File::open(path)?);
         let mut hasher = crc32fast::Hasher::new();

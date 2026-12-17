@@ -12,11 +12,45 @@ redunt-storage = { path = "../redunt-storage" }
 redunt-index = { path = "../redunt-index" }
 redunt-tx = { path = "../redunt-tx" }
 redunt-query = { path = "../redunt-query" }
+redunt-projection = { path = "../redunt-projection" }
+redunt-partition = { path = "../redunt-partition" }
+redunt-cluster = { path = "../redunt-cluster" }
 redunt-ops = { path = "../redunt-ops" }
 crc32fast.workspace = true
 thiserror.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+getrandom.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+rcgen.workspace = true
+
+# Test-only integrated crash driver (`tests/faults.rs`). Excluded from the
+# documented API and from rustdoc output.
+[[bin]]
+name = "integrated_fault_driver"
+path = "src/bin/integrated_fault_driver.rs"
+doc = false
+
+# Test-only multi-node driver (`tests/distributed.rs`): boots one real node of a
+# cluster and reports its bound wire address, so the harness can crash and
+# restart real node processes. Excluded from the documented API and rustdoc.
+[[bin]]
+name = "cluster_node"
+path = "src/bin/cluster_node.rs"
+doc = false
+
+[features]
+default = []
+# Forwards the shared crash-injection points (`PLAN.md` §20.6) so the integrated
+# fault-injection harness can terminate the real process on the commit,
+# projection-maintenance and backup paths. OFF in production builds.
+fault-inject = ["redunt-tx/fault-inject", "redunt-ops/fault-inject"]

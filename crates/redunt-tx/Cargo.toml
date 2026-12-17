@@ -10,11 +10,13 @@ publish = false
 [dependencies]
 redunt-core = { path = "../redunt-core" }
 redunt-storage = { path = "../redunt-storage" }
+redunt-index = { path = "../redunt-index" }
 crc32fast = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+serde_json = { workspace = true }
 
 [features]
 default = []
@@ -23,4 +25,4 @@ default = []
 # never read it; enabled by `cargo test --all-features` / `cargo clippy
 # --all-features` in `make check`. When a crash point is not configured the
 # hook is an inlined no-op.
-fault-inject = []
+fault-inject = ["redunt-core/fault-inject"]

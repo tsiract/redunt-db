@@ -1,0 +1,24 @@
+[1m[92m    Finished[0m `bench` profile [optimized] target(s) in 0.05s
+[1m[92m     Running[0m benches/projections.rs (target/release/deps/projections-86623f30554f28d8)
+
+================================================================
+ projections — percentile pass (Exp.4)
+================================================================
+env-id            : (see environment.md; Exp.4 run)
+commit            : see commit hash of this run
+tier              : reduced (REDUNT_BENCH_TIER=full / REDUNT_BENCH_FULL=1 enables heavy)
+host              : host=all-in-one-16-vci-djj8j; os="Ubuntu 24.04.5 LTS"; cpu="Intel(R) Xeon(R) Platinum 8457C"; logical_cores=2; arch=x86_64
+memory (VmRSS)    : start 1176 KiB -> end 8256 KiB (delta 7080 KiB)
+
+workload               engine         n     p50_us     p90_us     p95_us     p99_us    throughput unit       notes
+------------------------------------------------------------------------------------------------------------------------------------------------------
+initial_backfill       memory      2000          -          -          -          -        309096 rows/s     backfill a 2-table equi-join over 2000 orders at snapshot_ts 1797476386515099; generation published atomically
+incremental_update     memory       500       7.62       8.60       9.02      13.17        127358 updates/s  per maintain pass: scan the committed-change feed and rewrite the one affected row
+recompute_full         memory      2500          -          -          -          -        309105 rows/s     full rebuild of the whole dataset after the same changes; compare with incremental_update (one change per maintain pass)
+projection_lag         memory    100000       1.35       1.38       1.40       1.73        730965 calls/s    read lag metadata: last applied source commit, pending changes, failures, last sync
+fan_out_backfill       memory       500          -          -          -          -         33084 rows/s     aggregate backfill: one group per user (500 groups), COUNT/SUM/MIN/MAX over ~4.0 orders each
+fan_out_incremental    memory       500      15.69      25.54      28.15      40.90         56373 updates/s  one new order applied as ordered COUNT/SUM/MIN/MAX deltas to its user's group
+------------------------------------------------------------------------------------------------------------------------------------------------------
+notes: 'memory' isolates ReduntDB's own cost (projection maintenance + change feed) and is NOT a durable engine.
+notes: percentiles are nearest-rank over raw per-operation samples (redunt_bench::stats).
+

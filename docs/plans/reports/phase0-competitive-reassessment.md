@@ -34,8 +34,7 @@ reference systems), `DEFER` (out of Phase 0/1 scope; tracked, never silently dro
 `redunt-bench`) and **measured** benchmark runs for Experiment 1 (record storage + codec),
 Experiment 2 (indexing) and Experiment 3 (transactions + WAL). Experiments 4–7 and replay
 crash-recovery are `pending`; RocksDB was **not** run (out of scope on the measurement host).
-`docs/plans/phase-0-status.md` predates this and is now stale on the code/benchmark question;
-this report reflects the actual current state.
+This report reflects the actual current state.
 
 **Non-negotiable honesty rule** (`PLAN.md` §14, `benchmarks/results.md` §1): no metric below
 is estimated, interpolated, or borrowed from a vendor. Where a claim is not yet measured it is

@@ -1,0 +1,33 @@
+[1m[92m    Finished[0m `bench` profile [optimized] target(s) in 0.05s
+[1m[92m     Running[0m benches/scaling.rs (target/release/deps/scaling-12b735c4c46c1d98)
+
+================================================================
+ core scaling under concurrency — percentile pass (Exp.6)
+================================================================
+env-id            : (see environment.md; Exp.6 run)
+commit            : see commit hash of this run
+tier              : reduced (REDUNT_BENCH_TIER=full / REDUNT_BENCH_FULL=1 enables heavy)
+host              : host=all-in-one-16-vci-djj8j; os="Ubuntu 24.04.5 LTS"; cpu="Intel(R) Xeon(R) Platinum 8457C"; logical_cores=2; arch=x86_64
+memory (VmRSS)    : start 1172 KiB -> end 7300 KiB (delta 6128 KiB)
+
+workload               engine         n     p50_us     p90_us     p95_us     p99_us    throughput unit       notes
+------------------------------------------------------------------------------------------------------------------------------------------------------
+seed_load              memory      5000          -          -          -          -        298988 rows/s     seed 5000 records in one committed tx (a single WAL fsync for the batch)
+multi_reader_t1        memory     20000       0.47       0.54       0.57       0.70       2020199 reads/s    1 reader thread(s) x 20000 snapshot reads over 5000 records; readers take no lock
+multi_reader_t2        memory     40000       0.83       0.90       0.92       0.97       1141812 reads/s    2 reader thread(s) x 20000 snapshot reads over 5000 records; readers take no lock
+multi_reader_t4        memory     80000       0.84       0.90       0.92       0.97        685194 reads/s    4 reader thread(s) x 20000 snapshot reads over 5000 records; readers take no lock
+multi_reader_t8        memory    160000       0.84       0.90       0.92       1.00        295047 reads/s    8 reader thread(s) x 20000 snapshot reads over 5000 records; readers take no lock
+multi_writer_t1        memory        25     661.60     739.31    1104.17    1237.96          1426 tx/s       1 writer thread(s) x 25 disjoint single-record commits; commits serialise on the commit critical section + one WAL fsync each
+multi_writer_t2        memory        50     608.34     678.30     762.59   16179.55          1067 tx/s       2 writer thread(s) x 25 disjoint single-record commits; commits serialise on the commit critical section + one WAL fsync each
+multi_writer_t4        memory       100     625.70     958.75    1196.82   32160.37           511 tx/s       4 writer thread(s) x 25 disjoint single-record commits; commits serialise on the commit critical section + one WAL fsync each
+multi_writer_t8        memory       200     629.58     818.66   21167.06   68387.12           293 tx/s       8 writer thread(s) x 25 disjoint single-record commits; commits serialise on the commit critical section + one WAL fsync each
+rw_reads_t2            memory     20000       0.84       0.94       0.98       1.28       1040294 reads/s    1 readers x 20000 while 1 writers commit concurrently
+rw_writes_t2           memory        25     593.30     636.06     648.30     681.57          1669 tx/s       1 writers x 25 commits against 1 concurrent readers
+rw_reads_t4            memory     40000       0.86       0.96       1.00       1.65        745255 reads/s    2 readers x 20000 while 2 writers commit concurrently
+rw_writes_t4           memory        50     647.66    1314.88    1804.47   12456.51           921 tx/s       2 writers x 25 commits against 2 concurrent readers
+rw_reads_t8            memory     80000       0.83       0.94       0.97       1.15        270227 reads/s    4 readers x 20000 while 4 writers commit concurrently
+rw_writes_t8           memory       100     625.16    1075.98    7008.11   27331.11           523 tx/s       4 writers x 25 commits against 4 concurrent readers
+------------------------------------------------------------------------------------------------------------------------------------------------------
+notes: 'memory' isolates ReduntDB's own cost (WAL sync + MVCC) and is NOT a durable engine.
+notes: percentiles are nearest-rank over raw per-operation samples (redunt_bench::stats).
+

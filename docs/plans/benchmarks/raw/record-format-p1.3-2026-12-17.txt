@@ -1,0 +1,29 @@
+[1m[92m   Compiling[0m redunt-bench v0.0.0 (/workspace/crates/redunt-bench)
+[1m[92m    Finished[0m `bench` profile [optimized] target(s) in 6.34s
+[1m[92m     Running[0m benches/record_format.rs (target/release/deps/record_format-9988f8efa0c9a993)
+
+================================================================
+ record format v1 — percentile pass (REC-6)
+================================================================
+env-id            : (see environment.md; REC-6 run)
+commit            : see commit hash of this run
+tier              : reduced (REDUNT_BENCH_TIER=full / REDUNT_BENCH_FULL=1 enables heavy)
+host              : host=all-in-one-16-vci-djj8j; os="Ubuntu 24.04.5 LTS"; cpu="Intel(R) Xeon(R) Platinum 8457C"; logical_cores=2; arch=x86_64
+memory (VmRSS)    : start 1172 KiB -> end 3792 KiB (delta 2620 KiB)
+
+workload               engine         n     p50_us     p90_us     p95_us     p99_us    throughput unit       notes
+------------------------------------------------------------------------------------------------------------------------------------------------------
+worked_example_size    format-v1       78          -          -          -          -     197468354 bytes/s    ADR-003 §9.2 worked example: header(17) + 3 sorted fields + CRC32(4) = 78 bytes (asserted at runtime)
+json_size_worked       json         172          -          -          -          -      75043630 bytes/s    ADR-003 §9.2 worked example as JSON text: 172 bytes vs the 78-byte binary format (2.2x)
+encode_worked          format-v1   200000       0.10       0.10       0.12       0.16       9565551 encodes/s  encode the 78-byte worked example; each sample includes one Instant pair (~tens of ns)
+decode_worked          format-v1   200000       0.27       0.29       0.30       0.33       3637804 decodes/s  decode + CRC32-verify the 78-byte worked example
+encode_synthetic       format-v1     1000       0.09       0.10       0.10       0.12      11361183 encodes/s  encode 1000 synthetic 6-field records (avg 90.3 bytes each)
+decode_synthetic       format-v1     1000       0.25       0.26       0.26       0.30       3957481 decodes/s  decode + CRC32-verify 1000 synthetic records (avg 90.3 bytes each)
+json_size_synthetic    json      212178          -          -          -          -     165548849 bytes/s    same 1000 records as JSON text: avg 212.2 bytes each, 2.35x the 90.3-byte binary format; one full serialize pass timed
+json_encode_synthetic  json        1000       1.42       1.57       1.62       1.84        691552 encodes/s  serialize 1000 records to JSON text via serde_json (reference only)
+json_decode_synthetic  json        1000       0.78       0.81       0.82       0.87       1269134 decodes/s  parse the JSON text into a serde_json::Value (parse cost only; does not rebuild a Record — a lower bound)
+------------------------------------------------------------------------------------------------------------------------------------------------------
+notes: format v1 = fixed header + typed sorted field array + CRC32 trailer (ADR-003); decode always verifies the CRC32.
+notes: percentiles are nearest-rank over raw per-operation samples (redunt_bench::stats).
+notes: engine=json rows are the REC-6 reference (serde_json text); see value_to_json for the lossless mapping.
+

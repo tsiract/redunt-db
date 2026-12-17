@@ -18,9 +18,20 @@ pub enum TxError {
     #[error("core error: {0}")]
     Core(#[from] redunt_core::Error),
 
+    /// An error bubbled up while maintaining a secondary index at commit time —
+    /// most commonly a value with no order-preserving encoding being written to an
+    /// indexed column (ADR-004 IDX-7: JSON is not indexable).
+    #[error("index maintenance error: {0}")]
+    Index(#[from] redunt_index::Error),
+
     /// A filesystem error while reading/appending the write-ahead log.
     #[error("wal io error: {0}")]
     Io(#[from] std::io::Error),
+
+    /// A persisted secondary-index definition in the catalog was malformed, or an
+    /// index DDL request was invalid (e.g. an index with no columns).
+    #[error("index catalog error: {0}")]
+    Catalog(String),
 
     /// `insert` targeted a record that already has a live version.
     #[error("record already exists: table {table_id} id {record_id}")]

@@ -7,15 +7,23 @@
 //! integration tests and, later, a client; the `redunt-server` binary in
 //! `main.rs` is a thin wrapper over [`runtime::serve`].
 //!
-//! ## Scope (Phase 0 / M6)
+//! ## Scope (Phase 1 / P1.1)
 //!
-//! Records, transactions, flat queries, and table registration are wired end to
-//! end. Distributed routing, replication, clustering, and index/projection DDL
-//! over the wire are later milestones (M7–M10); nothing here pretends to provide
-//! them.
+//! Records, transactions, flat queries, table registration, **index DDL**, and
+//! **projection DDL** are wired end to end. A table plans against the indexes
+//! its DDL installed, and each committed write maintains every `READY`
+//! projection over the durable change feed. Distributed routing, replication,
+//! and clustering remain later milestones (P1.2+); nothing here pretends to
+//! provide them.
 
+pub mod auth;
+pub mod cluster;
 pub mod config;
+pub mod logging;
+pub mod node;
 pub mod observability;
+pub mod pool;
 pub mod protocol;
 pub mod runtime;
 pub mod shard;
+pub mod tls;

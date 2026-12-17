@@ -1886,3 +1886,282 @@ Do not overcomplicate the initial implementation either.
 Build the smallest experiments that can validate the largest architectural risks.
 
 ReduntDB should be designed around flat records, sophisticated indexes, first-class physical projections, transactional source data, configurable consistency, and distributed execution. The purpose of Phase 0 is to prove that this combination is technically sound, measurable, and worth building.
+
+⸻
+
+20. Phase 1 — Official Development Roadmap
+
+Phase 0 is complete: all ten Phase 0 milestones (M1–M10) are implemented and recorded in
+`TASKS.md` §A–§G and `.checkpoint.md`. **Phase 1 is the official development roadmap and the
+tracking baseline from this point forward.** Its purpose is to turn the validated Phase 0
+prototypes, feasibility models, and harnesses into a coherent, correct, measured, operable,
+and finally *actually distributed* ReduntDB.
+
+This section is the roadmap of record. Detailed component acceptance criteria live in
+`docs/plans/architecture/phase-1-roadmap.md` (Deliverable F) and are referenced — not
+duplicated — below. Progress is tracked in `TASKS.md` §H and `.checkpoint.md`.
+
+20.1 Relationship to the Phase 0 workstreams
+
+The ten workstreams **WS1–WS10** in `docs/plans/architecture/phase-1-roadmap.md` are the
+component-level plan; they were implemented as Phase 0 milestones **M1–M10**. The Phase 1
+milestones **P1.1–P1.6** below are the *integration and validation* axis: they do not
+introduce new subsystems so much as **connect** the existing single-node subsystems, **prove**
+them correct under failure, **measure** them, **harden** them for operations and security, and
+finally make them **distributed** with real consensus. Both views must remain consistent with
+the canonical decisions in `docs/plans/architecture/reduntdb-overview.md` and ADR-001…ADR-009.
+
+Comparison of the two axes:
+
+| Phase 1 milestone | Connects / validates | Component workstreams involved |
+|-------------------|----------------------|-------------------------------|
+| P1.1 End-to-End Integration | all single-node subsystems | WS1–WS6, WS10 |
+| P1.2 Correctness and Fault Injection | single-node correctness under failure | WS2–WS6 |
+| P1.3 Performance Validation | reproducible benchmark evidence | WS1–WS6 |
+| P1.4 Production Operations | single-node hardening + security | WS6, WS10 |
+| P1.5 Distributed Execution | actual multi-node execution | WS7–WS9 |
+| P1.6 Distributed Correctness | cluster consistency, replication, recovery | WS7–WS9 |
+
+20.2 Status vocabulary (no over-claiming)
+
+Every ReduntDB capability is classified as exactly one of the following. This vocabulary is
+authoritative and must be used consistently in `PLAN.md`, `TASKS.md`, and `.checkpoint.md`.
+
+* **Implemented Phase 0 functionality** — code that works end to end in the single-node
+  process: record storage and codec (`redunt-core`, `redunt-storage`), independent indexes
+  (`redunt-index`), MVCC/WAL/OCC transactions (`redunt-tx`), the physical projection engine
+  (`redunt-projection`), query execution including `QUERY MIMIC` (`redunt-query`), the
+  single-node wire protocol + shard-per-core runtime (`redunt-server`), and the operational
+  tooling (`redunt-ops`, the server ops surface, `redunt-cli`).
+* **Phase 0 feasibility models and harnesses** — deterministic models that validate an idea but
+  are **not** wired into the request path: distributed partitioning (**M7** —
+  placement/routing + migration simulator), replication (**M8** — per-partition log-shipping
+  simulator + encoded consistency/durability contract; **no** consensus), and cluster
+  management (**M9** — control-plane model). These are stepping stones, not components
+  (`phase-1-roadmap.md` §6).
+* **Phase 1 planned work** — the six milestones P1.1–P1.6 below. **None is started**, and none
+  may be marked complete on the strength of an existing crate, simulator, or isolated test.
+* **Not yet production-ready** — everything in this repository. The Phase 0 prototypes are
+  throwaway validation artifacts; the single-node process is operable but unhardened (no
+  authentication/TLS, no structured tracing); and the distributed layers are models only.
+
+20.3 Known limitations carried into Phase 1
+
+These limitations are known and accepted; each is addressed by a specific milestone below.
+
+* Partition routing and cluster control-plane management are **not yet connected to the actual
+  server request path**.
+* Replication remains a **feasibility harness, not production consensus**.
+* **Structured tracing is not implemented.**
+* **Some operational metrics remain unexposed.**
+* **Exp4–Exp7 benchmark results remain pending.**
+
+Per-milestone honesty boundaries are recorded in `TASKS.md` §F and `.checkpoint.md`.
+
+20.4 Phase 1 milestones
+
+| # | Name | Objective |
+|---|------|-----------|
+| P1.1 | End-to-End Integration | Integrate all single-node subsystems |
+| P1.2 | Correctness and Fault Injection | Validate correctness under failures |
+| P1.3 | Performance Validation | Establish reproducible benchmark evidence |
+| P1.4 | Production Operations | Harden single-node operations and security |
+| P1.5 | Distributed Execution | Implement actual multi-node execution |
+| P1.6 | Distributed Correctness | Validate consistency, replication and recovery |
+
+Each milestone below states its objective, scope, requirements, and **completion gates**. A
+milestone is complete only when **every** completion gate is satisfied and **explicitly
+accepted** (§20.10).
+
+20.5 P1.1 — End-to-End Integration
+
+**Objective.** Integrate all single-node subsystems so the complete path — wire protocol →
+shard runtime → transactions → indexes → projections → query → ops surface — works end to end
+against the real components, with no stub or placeholder path remaining.
+
+**Scope.** Connect what the single-node process currently defers (`TASKS.md` §F.5–§F.9, M6/M10
+honesty boundaries):
+
+* a commit-time **index-maintenance hook** in the M3 transaction manager, so index DDL over the
+  wire actually maintains indexes on write;
+* **index DDL and projection DDL over the wire**, so a table no longer plans against an empty
+  index set (a correct but silent full scan);
+* server-side **projection maintenance** invoked from the write path, with lag derived from real
+  state (the runtime currently reports an explicit empty projection list);
+* the **query planner** planning against the real index set the DDL installed;
+* the **CLI and ops surface** reflecting the real database.
+
+**Requirements.** No mock or placeholder implementations for core functionality; the existing
+transaction, persistence, and durability guarantees are preserved; strict Rust typing;
+`make check` green.
+
+**Completion gates.**
+
+1. WS6 acceptance 1 is met in the strict sense: a client can create tables, insert/read/update
+   records, **create indexes and projections**, and query, all via the wire protocol.
+2. A created index is **used** by a subsequent query — no silent full scan when an index exists.
+3. A created projection is **incrementally maintained** on writes, and its lag is reported from
+   real state.
+4. No stub, TODO, or placeholder remains on the integrated path.
+5. `make check` green; `PLAN.md`, `TASKS.md`, and `.checkpoint.md` updated.
+
+20.6 P1.2 — Correctness and Fault Injection
+
+**Objective.** Validate correctness under failures across the integrated single-node system, not
+only at the transaction layer.
+
+**Scope.** Extend the real child-process fault harness established in M3
+(`REDUNT_FAULT_POINT`, `SIGABRT`) across the integrated path and define a **fault matrix** that
+includes, at minimum: crash before the WAL write, after begin, after WAL sync before apply,
+after apply, during replay, during checkpoint; crash during an index update; crash during
+projection maintenance; crash during backup/restore.
+
+**Requirements.** Faults are induced with **real process termination**, never simulated by
+panics (`TASKS.md` §F.2). Recovery must be idempotent and must not panic.
+
+**Completion gates.**
+
+1. Every fault point in the matrix has an automated test.
+2. After recovery from any fault: all **committed** transactions survive and **no uncommitted**
+   transaction is visible (the M3 invariant, now across the whole system).
+3. Indexes and projections are **consistent with source** after recovery.
+4. Recovery is **idempotent** under repeated crash/recover cycles.
+5. A written correctness report records the matrix, the invariants, and any residual gaps.
+
+20.7 P1.3 — Performance Validation
+
+**Objective.** Establish reproducible benchmark evidence for the single-node system, completing
+the benchmark report (`PLAN.md` §12).
+
+**Scope.** Measure the §12.1 dimensions and close the pending cells
+(`docs/plans/benchmarks/results.md`): Experiment 4 (incremental maintenance vs recompute,
+fan-out, lag), Experiment 5 (query-backed fields at ≥1M children), Experiment 6 (core scaling),
+Experiment 7 / REC-3 (partition count and hashing spread), REC-4 (UUIDv7 storage + hotspot),
+REC-5 (core scaling), REC-6 (record-format reference evaluation); larger tiers (100k / 1M /
+10M) where feasible.
+
+**Requirements.** Every measurement is **reproducible** and recorded with its dataset,
+hardware, OS, Rust version, dependency revisions, and configuration; percentiles
+(p50/p95/p99/max) and throughput are reported; **no number is fabricated or estimated**.
+
+**Completion gates.**
+
+1. Every §12.1 dimension has either a measured value or an **explicit, justified** N/A.
+2. The Exp4–Exp7 cells in `results.md` are filled and `conclusions.md` is updated.
+3. `methodology.md` + `environment.md` fully describe how to reproduce every recorded number.
+4. Benchmark configurations and dataset sizes are recorded alongside the numbers.
+
+20.8 P1.4 — Production Operations
+
+**Objective.** Harden the single-node process for production-like operations and security.
+
+**Scope.**
+
+* **Structured `tracing` logs** (the configuration knobs already exist; only the wire/metrics/
+  health surface is currently wired).
+* The **remaining §8 recovery metrics** — `wal_bytes_replayed`, `frames_replayed`,
+  `checkpoint_lsn` — which requires extending the WAL replay API to expose them (nothing is
+  invented in the meantime).
+* **Wire authentication and TLS**, and **connection pooling**.
+* Hardened configuration, an operator **runbook**, and operationalized backup/restore.
+
+**Requirements.** Tracing, auth, and TLS must be **real** implementations, not placeholders; the
+§8 metric names must match `docs/plans/architecture/recovery.md`.
+
+**Completion gates.**
+
+1. WS10 acceptance (all four items) holds with tracing included: all §8 recovery and §12
+   benchmark metrics this process measures are emitted and scrapeable; health/readiness reflect
+   real state; an operator can inspect projection lag and partition placement; backup/restore is
+   verified by a test.
+2. The wire is **authenticated and encrypted**.
+3. Structured logs are emitted and observable.
+4. An operator runbook documents startup, inspection, backup/restore, and failure handling.
+
+20.9 P1.5 — Distributed Execution
+
+**Objective.** Implement **actual** multi-node execution: wire the partitioning layer, the
+cluster control plane, and real replication into the server's request path so that multiple
+nodes work together.
+
+**Scope.**
+
+* A **node transport** and **VP-based cross-node routing** in the request path.
+* The **control plane driving live placement** and rebalancing from the immutable map snapshot.
+* **Replication via an established consensus library** (OpenRaft or `etcd-io/raft` — verified in
+  the Experiment 8 spike), replacing the M8 simulator: per-partition Raft groups, quorum writes,
+  leader-based writes, follower reads with reported lag, log compaction + snapshot transfer, and
+  membership change.
+
+**Requirements.** **No custom Raft** (`replication.md` §10); **no distributed transactions**
+(still deferred, ADR-005); colocated single-partition writes remain the fast path.
+
+**Completion gates** (WS7 + WS8 + WS9 acceptance criteria, met in the *running* multi-node
+process rather than in a model).
+
+1. A write is durable on a quorum (2/3) and survives one replica loss.
+2. Leader failure triggers election; the partition resumes **without committed-data loss**.
+3. A far-behind replica catches up by snapshot, then by incremental log.
+4. There is **no single global consensus group**; each partition group is independent.
+5. Placement spreads replicas across failure domains, and node join/leave triggers **safe
+   migration** (snapshot → catch-up → epoch bump → activate → retire).
+6. Routing is **never** `hash % node_count`, and stale owners are fenced by epoch.
+7. The control plane is off the ordinary write path; single-partition writes remain the fast path.
+
+20.10 P1.6 — Distributed Correctness
+
+**Objective.** Validate consistency, replication, and recovery across the cluster.
+
+**Scope.** Cluster-scale fault injection and invariant validation: node crash, network partition
+/ split-brain, replica loss, rolling restarts, rebalancing under load; validation of advertised
+read consistency (linearizable leader/lease reads; bounded-stale follower reads); recovery and
+rebalance convergence; cluster-wide backup/restore; and scale/load validation.
+
+**Requirements.** A **real multi-node test harness** (no mocks); the encoded consistency/
+durability contract is enforced by tests; every failure mode has a test.
+
+**Completion gates.**
+
+1. The defined failure scenarios complete with **no committed-data loss** and **no split-brain**
+   (ownership fencing is verified).
+2. Reads satisfy the consistency they advertise; follower reads never overstate freshness.
+3. Recovery and rebalancing **converge** under load without data loss.
+4. A written distributed-correctness report records the scenarios, the checked invariants, and
+   residual risks.
+
+20.11 Sequencing and acceptance
+
+Dependencies are ordered: **P1.1 → P1.2 → P1.3 → P1.4 → P1.5 → P1.6**. A milestone may be worked
+only after the previous milestone's completion gates are satisfied and **explicitly accepted**.
+No Phase 1 milestone is completed, in progress, or blocked at the time of this registration —
+**all six are Not started** (`.checkpoint.md`).
+
+20.12 Permanent project rules
+
+These rules are permanent and apply to every phase. Component architecture is governed by §10
+and development standards by §16; the rules below are added by the Phase 1 registration.
+
+Development and repository rules
+
+* Preserve the **modular-monolith** architecture.
+* Use **strict Rust typing**.
+* Preserve existing **transaction, persistence, and durability guarantees**.
+* **No mock or placeholder implementations** for core functionality.
+* Keep `make dev`, `make kill`, and `make check`.
+* `make dev` must invoke `make kill` before startup.
+* `make kill` must terminate **only ReduntDB-owned processes**.
+* Run `make check` for every completed implementation milestone.
+* Update `PLAN.md`, `TASKS.md`, and `.checkpoint.md` after **every** milestone.
+* Do **not** begin the next milestone without **explicit acceptance** of the previous one.
+
+Permanent one-pull-request rule
+
+ReduntDB maintains **exactly one** existing project pull request throughout its entire
+development lifecycle.
+
+* Never create another pull request.
+* Never create another development branch.
+* Never create a draft or replacement pull request.
+* Never force-push or rewrite history.
+* Never merge without explicit authorization.
+* All milestone commits must continue updating the same existing pull request.

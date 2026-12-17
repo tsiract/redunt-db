@@ -47,6 +47,11 @@ pub enum Error {
     #[error("migration plan vp_count {plan} does not match map vp_count {map}")]
     VpCountMismatch { plan: u32, map: u32 },
 
+    /// A map built from explicit entries had a number of rows other than
+    /// `vp_count`.
+    #[error("expected {vp_count} partition entries, got {entries}")]
+    EntryCountMismatch { entries: usize, vp_count: u32 },
+
     /// A migration plan referenced a VP outside the map.
     #[error("migration plan references {vp}, outside the map")]
     UnknownVp { vp: VpId },

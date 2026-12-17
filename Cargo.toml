@@ -10,6 +10,7 @@ members = [
     "crates/redunt-server",
     "crates/redunt-partition",
     "crates/redunt-replica",
+    "crates/redunt-cluster",
     "crates/redunt-bench",
 ]
 

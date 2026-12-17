@@ -797,6 +797,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "redunt-cluster"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "redunt-partition",
+ "thiserror",
+]
+
+[[package]]
 name = "redunt-core"
 version = "0.0.0"
 dependencies = [

@@ -7,10 +7,12 @@ started — M1 (record storage), M2 (indexing), **M3 (single-node transactions +
 recovery)**, **M4 (physical projection engine — M4.1–M4.5)**, **M5 (query execution +
 query-backed `QUERY MIMIC` fields)**, **M6 (single-node database process + wire protocol +
 shard-per-core runtime)**, **M7 (distributed partitioning: virtual partitions, rendezvous
-placement, epoch-stamped partition map, ownership fencing, migration simulator)**, and
+placement, epoch-stamped partition map, ownership fencing, migration simulator)**,
 **M8 (replication feasibility: per-partition log-shipping harness + encoded consistency/
-durability contract, no custom Raft)** are implemented; M3 is measured. Cluster management
-(M9) and operability (M10) are still not started.
+durability contract, no custom Raft)**, and **M9 (cluster management: control-plane membership
+with failure domains, a failure-domain-aware allocator, safe rebalancing via
+snapshot → catch-up → epoch bump → activate → retire, and a metadata catalog)** are implemented;
+M3 is measured. Operability (M10) is still not started.
 
 A 2026-12-17 **competitive-research re-validation** (delivered as
 `docs/plans/reports/phase0-competitive-reassessment.md` and
@@ -98,7 +100,7 @@ Cross-system synthesis:
 - [x] `docs/plans/benchmarks/results.md` (Exp1 storage + codec, Exp2 indexing, **Exp3 transactions/WAL** measured — §3–§6; Exp4–Exp7 pending)
 - [x] `docs/plans/benchmarks/conclusions.md` (findings F1–F7 + limitations recorded; remaining questions pending)
 
-## F. Prototype implementation (Deliverable C — code portion) — IN PROGRESS (M1 + M2 + Phase 0.2 + M3 + M4 + M5 + M6 + M7 + M8 done)
+## F. Prototype implementation (Deliverable C — code portion) — IN PROGRESS (M1 + M2 + Phase 0.2 + M3 + M4 + M5 + M6 + M7 + M8 + M9 done)
 
 - [x] Scaffold Rust workspace (`Cargo.toml`, `Cargo.lock`, `crates/`, `rust-toolchain.toml`)
 - [x] `Makefile` with `dev`, `kill`, `check`, `test`, `bench`, `clean` (active; no docs-stage no-ops)
@@ -110,6 +112,7 @@ Cross-system synthesis:
 - [x] `redunt-server` (library + binary; **M6** wire protocol + shard-per-core runtime behind `make dev`)
 - [x] `redunt-partition` (fixed virtual partitions, rendezvous placement, epoch-stamped map + fencing, migration simulator) — **M7**
 - [x] `redunt-replica` (per-partition log-shipping harness: quorum commit, leader failover, snapshot/incremental catch-up, failure-domain spread, encoded consistency/durability contract) — **M8**
+- [x] `redunt-cluster` (control plane: node membership + failure domains, failure-domain-aware allocator, safe rebalancing lifecycle, metadata catalog) — **M9**
 - [x] `benches/` (Criterion) — `record_codec`, `index_lookup`, `storage_compare` (vs in-memory, redb, Fjall, SQLite), `transactions` (M3)
 - [x] `make check` green end-to-end (fmt + clippy `-D warnings` + build + tests)
 
@@ -354,6 +357,51 @@ validated, documented **contract** that library must satisfy, plus an honest mod
 data-plane flow (quorum commit, failover outcome, catch-up path, placement spread). Not yet wired
 into `redunt-server`'s request path (that needs M9's control plane + transport).
 
+### F.8 M9 — cluster management (`redunt-cluster`)
+
+Delivered as a new, self-contained `crates/redunt-cluster` library (ADR-007 §3.5;
+`phase-1-roadmap.md` WS9). It is the **control plane**: node membership with failure domains, a
+failure-domain-aware placement/allocator, safe rebalancing over WS7's epoch/fencing map, and a
+metadata catalog. Deterministic, dependency-light (only `thiserror` plus the sibling
+`redunt-partition`), and performs no IO.
+
+- [x] **Node membership with failure domains** (`src/membership.rs`): a `Membership` kept sorted
+  by node id, with `join`/`leave` bumping a membership **epoch** (so a stale view is detectable),
+  duplicate/unknown/last-member rejection, `domain_of`, and `distinct_domains`.
+- [x] **Failure-domain-aware allocator** (`src/allocator.rs`): the **owner** reuses WS7's
+  rendezvous (HRW) selection, but the **replica set** is chosen to **spread across failure
+  domains** — one replica per distinct domain, highest score first, then filled from the
+  remaining highest-score nodes when domains `<` rf; `Allocation::spreads_across_domains` is the
+  WS9 acceptance-2 predicate, and `Allocation::to_map` materialises the placement as an
+  epoch-stamped `PartitionMap` (via the new additive `PartitionMap::from_entries`).
+- [x] **Safe rebalancing** (`src/rebalance.rs`): a join/leave becomes a whole-VP move set
+  (`plan_between`) driven through the ordered lifecycle `Snapshot → CatchUp → EpochBump →
+  Activate → Retire` (ADR-007 §4.1); [`Rebalance::run`] advances every migration and
+  [`ControlPlane::apply`] refuses to install the target map until all are complete, so the epoch
+  bump (also the fencing token) can never precede catch-up; `build_target` bumps the ownership
+  epoch only for VPs whose owner changed.
+- [x] **Control plane** (`src/rebalance.rs` `ControlPlane`): owns membership + the current
+  `PartitionMap` + the allocator; `bootstrap` builds the initial domain-aware map and
+  `view()` hands the data plane an immutable snapshot to cache — the only thing the write path
+  reads (WS9 acceptance 3).
+- [x] **Metadata catalog** (`src/catalog.rs`): a versioned `Catalog` registering tables and
+  projections (names + ids + definition versions), bumped on every mutation.
+- [x] Tests: **16 unit** (membership ordering/epochs/errors, allocation determinism & spread,
+  migration phase ordering, join/leave planning + fencing, catalog versioning) + **7
+  integration/property tests** (`tests/cluster.rs`: WS9 acceptance 1–3 — join migrates safely,
+  leave reassigns, placement spreads across domains, the control plane is off the write path,
+  and proptests for bounded move fraction + min-rf distinct replicas).
+- [x] `make check` green.
+
+**Honesty boundary (M9):** the control plane is **not** itself replicated here — WS9 says its
+state is "replicated via the same Raft machinery" as the data plane, which per `replication.md`
+§10 is the deferred Experiment 8 library spike. This crate provides the control-plane *model*
+(membership, domain-aware placement, the safe migration ordering, the catalog) and the
+immutable-snapshot discipline that keeps it off the write path; it ships **no** bytes,
+implements **no** replication/distributed transactions, and does **no** hotspot auto-splitting.
+A VP whose owner is unchanged but whose replica *set* grew is not an owner migration and is not
+in the plan (growing a replica set is WS8 log shipping, not a fencing event).
+
 Then the later milestones:
 
 - [x] `redunt-tx`: WAL + transactions (snapshot isolation) — **M3**
@@ -363,7 +411,7 @@ Then the later milestones:
 - [x] `redunt-server` (single-node process: wire protocol + shard-per-core runtime) — **M6**
 - [x] `redunt-partition` (virtual partitions, rendezvous placement, epoch-stamped map + fencing, migration simulator) — **M7**
 - [x] `redunt-replica` (per-partition log-shipping harness: quorum commit, failover, catch-up) + encoded consistency/durability contract — **M8** (established-Raft-library integration is the deferred Experiment 8 spike, per `replication.md` §10)
-- [ ] Cluster management: control-plane placement/allocator + rebalancing plan — M9
+- [x] `redunt-cluster` (control plane: membership + failure domains, domain-aware allocator, safe rebalancing lifecycle, metadata catalog) — **M9**
 - [ ] Operational tooling: config, `tracing`, `metrics`, health, CLI, recovery inspection — M10
 
 ## G. Repository hygiene

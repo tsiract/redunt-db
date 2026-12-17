@@ -91,6 +91,35 @@ impl PartitionMap {
         })
     }
 
+    /// Build a map from an explicit, complete per-VP entry list.
+    ///
+    /// `entries` must contain exactly `vp_count` rows, one per VP in VP-id
+    /// order. This is the constructor the control plane's allocator (WS9/M9)
+    /// uses: it computes failure-domain-aware replica sets itself and
+    /// materialises them here, so routers still read a single epoch-stamped map
+    /// rather than a second source of placement truth (ADR-007 §3.5). It is
+    /// additive — [`PartitionMap::build`] remains the rendezvous default.
+    pub fn from_entries(
+        vp_count: u32,
+        topology_epoch: u64,
+        entries: Vec<PartitionEntry>,
+    ) -> Result<Self> {
+        if vp_count == 0 {
+            return Err(Error::ZeroVpCount);
+        }
+        if entries.len() != vp_count as usize {
+            return Err(Error::EntryCountMismatch {
+                entries: entries.len(),
+                vp_count,
+            });
+        }
+        Ok(PartitionMap {
+            vp_count,
+            topology_epoch,
+            entries,
+        })
+    }
+
     /// The fixed number of virtual partitions.
     pub fn vp_count(&self) -> u32 {
         self.vp_count
@@ -318,6 +347,31 @@ mod tests {
         assert_eq!(e.replicas.len(), 3);
         let uniq: std::collections::BTreeSet<_> = e.replicas.iter().collect();
         assert_eq!(uniq.len(), 3);
+    }
+
+    #[test]
+    fn from_entries_round_trips_and_validates() {
+        let base = PartitionMap::build(&nodes(0..3), 8, 3, 0).unwrap();
+        let entries: Vec<PartitionEntry> = (0..8)
+            .map(|v| base.entry(VpId(v)).unwrap().clone())
+            .collect();
+        let rebuilt = PartitionMap::from_entries(8, 5, entries).unwrap();
+        assert_eq!(rebuilt.vp_count(), 8);
+        assert_eq!(rebuilt.topology_epoch(), 5);
+        assert_eq!(rebuilt.owner(VpId(0)), base.owner(VpId(0)));
+        assert_eq!(rebuilt.entry(VpId(3)).unwrap().replicas.len(), 3);
+
+        assert!(matches!(
+            PartitionMap::from_entries(0, 1, Vec::new()),
+            Err(Error::ZeroVpCount)
+        ));
+        assert!(matches!(
+            PartitionMap::from_entries(8, 1, Vec::new()),
+            Err(Error::EntryCountMismatch {
+                entries: 0,
+                vp_count: 8
+            })
+        ));
     }
 
     #[test]

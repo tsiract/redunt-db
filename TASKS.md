@@ -736,7 +736,15 @@ Objective: validate consistency, replication, and recovery across the cluster (`
   asserts each node hosts exactly the tables it hosted before and that every committed row reads
   back through every node — so a cluster-wide restore is a real disaster-recovery round trip, not
   an in-memory copy.
-- [ ] Scale / load validation.
+- [x] **Scale / load validation.** **P1.6f.** `distributed.rs` boots a **five-node** cluster
+  and serves a **concurrent, multi-connection** workload: four writer threads, each through a
+  distinct gateway, create disjoint table ranges and insert rows, while two reader threads
+  continuously re-read every row committed so far through a gateway and assert each still serves
+  its exact value. After the writers finish, the scenario asserts every write was acknowledged and
+  committed (`rows.len() == TOTAL`), placement covers every table exactly once and spreads across
+  the member set (the load really fanned out over the larger cluster), and every committed row is
+  durable and reachable through **every** node — so concurrent load on a larger cluster loses no
+  acknowledged write and never makes a committed row unreadable.
 - [ ] Encode the consistency/durability **contract as tests** (`redunt-replica` `contract.rs`); every failure mode has a test.
 - [ ] Written **distributed-correctness report** (scenarios, checked invariants, residual risks).
 

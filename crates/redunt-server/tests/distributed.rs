@@ -35,6 +35,13 @@
 //! directory is captured into a real per-node archive (the `redunt-ops` backup
 //! container), and the whole cluster is recovered from those archives into fresh
 //! directories — every committed row intact.
+//!
+//! Sub-phase **P1.6f** adds **scale/load validation**: a five-node cluster serves
+//! a concurrent, multi-connection workload — several writer threads create tables
+//! and insert rows through different gateways while reader threads continuously
+//! re-read the rows already committed — and every acknowledged write stays durable
+//! and reachable through every node for the whole run, with placement spread
+//! across the larger member set.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -1084,4 +1091,124 @@ fn a_cluster_wide_backup_restores_every_committed_row() {
         &rows,
         "a committed row after a cluster-wide restore",
     );
+}
+
+// ---------------------------------------------------------------------------
+// Scenarios — P1.6f (scale / load validation)
+// ---------------------------------------------------------------------------
+
+/// **Scale and load validation.** A five-node cluster serves a concurrent,
+/// multi-connection workload: several writer threads create tables and insert
+/// rows through different gateways while reader threads continuously re-read the
+/// rows already committed. Every acknowledged write stays durable and reachable
+/// through every node for the whole run, and placement spreads the workload
+/// across the larger member set.
+#[test]
+fn a_five_node_cluster_serves_a_concurrent_load_without_losing_a_committed_row() {
+    let _guard = serial();
+    let cluster = Cluster::start(&[1, 2, 3, 4, 5]);
+    let ids = cluster.ids();
+
+    // Four writers through four distinct gateways, each owning a disjoint table
+    // range; two readers that never stop re-checking what is already committed.
+    const WRITERS: usize = 4;
+    const PER_WRITER: u32 = 24;
+    const TOTAL: u32 = WRITERS as u32 * PER_WRITER;
+
+    let committed: Arc<Mutex<Vec<Row>>> = Arc::new(Mutex::new(Vec::new()));
+    let stop = Arc::new(AtomicBool::new(false));
+
+    // Reader threads: while the writers run, repeatedly read back every row
+    // committed so far through a gateway and assert it still serves the exact
+    // value. A committed row must never become unreadable while the cluster is up.
+    let mut readers = Vec::new();
+    for r in 0..2usize {
+        let mut client = cluster.node(ids[r % ids.len()]).client();
+        let committed = Arc::clone(&committed);
+        let stop = Arc::clone(&stop);
+        readers.push(thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                let snapshot = committed.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                for (name, rid, value) in &snapshot {
+                    expect_row(
+                        &mut client,
+                        name,
+                        *rid,
+                        *value,
+                        "a committed row re-read under concurrent load",
+                    );
+                }
+                // Yield briefly so the readers never hot-spin while the writers
+                // are still populating the first tables.
+                thread::sleep(Duration::from_millis(1));
+            }
+        }));
+    }
+
+    // Writer threads: each drives its own client through a distinct gateway,
+    // creating a disjoint table range and inserting one row into each table.
+    let mut writers = Vec::new();
+    for w in 0..WRITERS {
+        let mut client = cluster.node(ids[w % ids.len()]).client();
+        let committed = Arc::clone(&committed);
+        writers.push(thread::spawn(move || {
+            for i in 0..PER_WRITER {
+                let name = format!("w{w}_t{i}");
+                match call(&mut client, &Request::CreateTable { name: name.clone() }) {
+                    Response::TableCreated { .. } => {}
+                    other => panic!("expected TableCreated for {name}, got {other:?}"),
+                }
+                let value = (w as i64) * 1000 + i as i64;
+                let rid = match call(
+                    &mut client,
+                    &Request::Insert {
+                        table: name.clone(),
+                        records: vec![vec![(ColumnId(2), Value::Int(value))]],
+                    },
+                ) {
+                    Response::Inserted(mut inserted) => inserted.remove(0),
+                    other => panic!("expected Inserted for {name}, got {other:?}"),
+                };
+                committed
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push((name, rid, value));
+            }
+        }));
+    }
+
+    for handle in writers {
+        handle.join().expect("a writer thread panicked");
+    }
+    stop.store(true, Ordering::SeqCst);
+    for handle in readers {
+        handle.join().expect("a reader thread panicked");
+    }
+
+    let rows = committed.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    assert_eq!(
+        rows.len(),
+        TOTAL as usize,
+        "every writer committed every one of its rows"
+    );
+
+    // Placement covers every table exactly once and spreads across the cluster,
+    // so the load really fanned out over the larger member set.
+    let owner = owners(&cluster);
+    assert_eq!(
+        owner.len(),
+        TOTAL as usize,
+        "every table is hosted exactly once"
+    );
+    let hosting = ids
+        .iter()
+        .filter(|id| owner.values().any(|o| o == *id))
+        .count();
+    assert!(
+        hosting >= 3,
+        "the workload spreads across the cluster, not one or two nodes (hosts: {hosting})"
+    );
+
+    // Every acknowledged row is durable and reachable through every node.
+    read_all_everywhere(&cluster, &rows, "a committed row after a concurrent load");
 }

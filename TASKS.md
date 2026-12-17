@@ -649,7 +649,7 @@ scrapeable, health/readiness real, lag/placement inspectable, backup/restore tes
 Objective: implement **actual** multi-node execution by wiring partitioning, the cluster control
 plane, and real replication into the server's request path (`PLAN.md` §20.9).
 
-- [ ] **Node transport** (multi-node messaging).
+- [x] **Node transport** (multi-node messaging). **(P1.5a)** — a new `redunt-server/src/node.rs` module: a synchronous, node-to-node RPC (`NodeRequest`/`NodeReply`) framed with the same `len || crc32 || body` header as the client wire (reusing `protocol`'s framing helpers, so there is one framing implementation). A `NodeListener` serves each peer connection on a dedicated thread (the peer set is the bounded cluster membership), and a `NodeClient` reuses one connection per peer. Consistent with ADR-008 the transport is synchronous (no async runtime). `Forward` carries an **opaque** payload, so the transport is independent of the client message set. Covered by `node.rs` unit tests (frame round-trip, wrong-side rejection, real-socket ping/forward) and `tests/node_transport.rs` (concurrent clients + a 200 KiB payload spanning many reads).
 - [ ] **VP-based cross-node routing** in the server request path.
 - [ ] **Control plane drives live placement and rebalancing** from the immutable map snapshot.
 - [ ] **Replication via an established consensus library** (OpenRaft or `etcd-io/raft`, verified in the Experiment 8 spike), replacing the M8 simulator:
@@ -661,6 +661,11 @@ plane, and real replication into the server's request path (`PLAN.md` §20.9).
   - [ ] membership change.
 - [ ] Colocated single-partition writes remain the fast path.
 - [ ] **No custom Raft** (`replication.md` §10); **no distributed transactions** (still deferred, ADR-005).
+
+**Status.** P1.5 is **in progress**; sub-phase **P1.5a (node transport)** is implemented and
+re-validated by `make check` (green). P1.5b (VP-based cross-node routing in the request path),
+P1.5c (control plane drives live placement), and P1.5d (replication via an established consensus
+library) remain.
 
 **Completion criteria** (`PLAN.md` §20.9; WS7 + WS8 + WS9 acceptance met in the **running**
 multi-node process): quorum (2/3) durability surviving one replica loss; leader failover with no

@@ -19,6 +19,7 @@
 pub mod auth;
 pub mod config;
 pub mod logging;
+pub mod node;
 pub mod observability;
 pub mod pool;
 pub mod protocol;

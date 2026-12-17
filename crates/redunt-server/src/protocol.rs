@@ -579,13 +579,13 @@ fn read_string(buf: &[u8], pos: &mut usize) -> Result<String> {
 }
 
 /// Write a length-prefixed byte string (e.g. a nonce or an auth proof).
-fn write_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
+pub(crate) fn write_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
     write_uvarint(buf, bytes.len() as u64);
     buf.extend_from_slice(bytes);
 }
 
 /// Read a length-prefixed byte string written by [`write_bytes`].
-fn read_bytes_field(buf: &[u8], pos: &mut usize) -> Result<Vec<u8>> {
+pub(crate) fn read_bytes_field(buf: &[u8], pos: &mut usize) -> Result<Vec<u8>> {
     let len = checked_len(buf, pos, "bytes")?;
     Ok(take(buf, pos, len, "bytes")?.to_vec())
 }
@@ -782,7 +782,7 @@ const KIND_AUTH_CHALLENGE: u8 = 0x94;
 const KIND_AUTH_OK: u8 = 0x95;
 const KIND_ERROR: u8 = 0xff;
 
-fn encode_body(kind: u8, args: Vec<u8>) -> Vec<u8> {
+pub(crate) fn encode_body(kind: u8, args: Vec<u8>) -> Vec<u8> {
     let mut body = Vec::with_capacity(2 + args.len());
     body.push(WIRE_VERSION);
     body.push(kind);
@@ -1040,7 +1040,7 @@ pub fn encode_response(resp: &Response) -> Vec<u8> {
 }
 
 /// Wrap a body in the length + CRC frame.
-fn frame(body: Vec<u8>) -> Vec<u8> {
+pub(crate) fn frame(body: Vec<u8>) -> Vec<u8> {
     let mut out = Vec::with_capacity(8 + body.len());
     out.extend_from_slice(&(body.len() as u32).to_le_bytes());
     out.extend_from_slice(&crc32(&body).to_le_bytes());
@@ -1314,7 +1314,7 @@ fn decode_response(body: &[u8]) -> Result<Response> {
 }
 
 /// Write one framed message to `writer` and flush it.
-fn write_frame<W: Write>(writer: &mut W, frame: &[u8]) -> Result<()> {
+pub(crate) fn write_frame<W: Write>(writer: &mut W, frame: &[u8]) -> Result<()> {
     writer.write_all(frame)?;
     writer.flush()?;
     Ok(())
@@ -1347,7 +1347,7 @@ pub fn read_response<R: Read>(reader: &mut R) -> Result<Option<Response>> {
 }
 
 /// Like [`read_body`] but treats a clean EOF at the frame boundary as `None`.
-fn read_body_or_eof<R: Read>(reader: &mut R) -> Result<Option<Vec<u8>>> {
+pub(crate) fn read_body_or_eof<R: Read>(reader: &mut R) -> Result<Option<Vec<u8>>> {
     let mut header = [0u8; 8];
     let mut filled = 0;
     while filled < header.len() {

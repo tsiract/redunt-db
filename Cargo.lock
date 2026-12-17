@@ -1068,6 +1068,7 @@ dependencies = [
  "redunt-core",
  "redunt-index",
  "redunt-ops",
+ "redunt-partition",
  "redunt-projection",
  "redunt-query",
  "redunt-storage",

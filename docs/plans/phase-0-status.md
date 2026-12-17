@@ -1,6 +1,6 @@
 # ReduntDB — Phase 0 Completeness & Gap Report
 
-_Generated from repo `tsiract/redunt-db`, branch `arena/211a5165-redunt-db`, commit `d77c292` (PR #1, OPEN)._
+_Generated from repo `tsiract/redunt-db` at commit `d77c292` — an early Phase 0 snapshot (superseded; see `TASKS.md` and `.checkpoint.md`)._
 _Authoritative spec: `PLAN.md` (1888 lines, sections §1–§19)._
 
 ---

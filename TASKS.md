@@ -476,8 +476,10 @@ Then the later milestones:
 - [x] `.checkpoint.md`
 - [x] `.gitignore`
 - [x] `Makefile` (dev/kill/check contract)
-- [x] Single working branch `d3twork/211a5165-redunt-db` + one pull request (**PR #3**); all
-  milestone commits are pushed to that same branch. `main` is the only other branch.
+- [x] **Permanent one-PR rule** (`PLAN.md` §20.12): exactly **one** existing project pull request
+  for the entire lifecycle, carried by a single development branch; every milestone commit updates
+  that same PR. Never create another PR or branch, never force-push or rewrite history, never merge
+  without explicit authorization. **No branch name is documented in this repository.**
 - [x] GitHub Actions workflow `.github/workflows/ci.yml` — runs `make check` on every pull
   request and push to `main`.
 - [x] **Deterministic quality gate** — `make check` runs `scripts/quality-gate.sh`, a single
@@ -498,3 +500,146 @@ Then the later milestones:
 - [x] Commit the §3.8 deep-research notes + `feature-analysis-matrix.md`; update `.checkpoint.md`/`TASKS.md` to record the piece-by-piece analysis.
 - [x] Reorganize `docs/` into two tiers — `docs/inspirations/` (reference research) + `docs/plans/` (our architecture/decisions/experiments/benchmarks) — via `git mv`, and rewrite all relative links (0 broken).
 - [x] `docs/plans/README.md` — plans index + master plan mapping `PLAN.md` §17 deliverables A–F to documents.
+
+## H. Phase 1 work inventory — NOT STARTED (P1.1–P1.6)
+
+Legend (unchanged): `[x]` Completed · `[~]` In progress · `[ ]` Not started · `[!]` Blocked.
+
+**Phase 1 is the official development roadmap and tracking baseline** (`PLAN.md` §20). Its purpose
+is to connect, prove, measure, harden, and finally distribute the single-node subsystems that
+Phase 0 built and validated. Component-level acceptance criteria live in
+`docs/plans/architecture/phase-1-roadmap.md` (WS1–WS10); this inventory is the actionable task
+view. Sequencing runs P1.1 → P1.2 → P1.3 → P1.4 → P1.5 → P1.6, and each milestone must be
+**completed and explicitly accepted** before the next begins (`PLAN.md` §20.11; `.checkpoint.md`).
+
+**Initial status: every Phase 1 task is `[ ]` Not started.** No task below is completed, in
+progress, or blocked. **The existence of a Phase 0 crate, simulator, or isolated test does not
+complete a task** — a task is complete only when it satisfies the Phase 1 completion gate it
+serves and the milestone is accepted.
+
+### P1.1 - Full Single-Node End-to-End Integration
+
+Objective: integrate all single-node subsystems so the complete path — wire protocol → shard
+runtime → transactions → indexes → projections → query → ops surface — works end to end against
+the real components, with no stub or placeholder path remaining. Scope: the single-node process's
+current deferrals (`TASKS.md` §F.5–§F.9; `PLAN.md` §20.5).
+
+- [ ] Commit-time **index-maintenance hook** in the M3 transaction manager, so index DDL over the wire actually maintains indexes on write.
+- [ ] **Index DDL** over the wire (create/drop index) wired to the M3 manager.
+- [ ] **Projection DDL** over the wire (create/drop projection) wired to the projection engine.
+- [ ] Server-side **projection maintenance** invoked from the write path, with lag derived from real state.
+- [ ] **Query planner** plans against the real index set the DDL installed (no silent full scan when an index exists).
+- [ ] **CLI and ops surface** reflect the real database (indexes, projections, lag).
+- [ ] No stub, TODO, or placeholder remains on the integrated path.
+
+**Completion criteria** (`PLAN.md` §20.5): a client can create tables, insert/read/update records,
+**create indexes and projections**, and query, all over the wire; a created index is **used** by a
+subsequent query; a created projection is **incrementally maintained** with lag reported from real
+state; no stub remains; `make check` green; `PLAN.md`/`TASKS.md`/`.checkpoint.md` updated.
+
+### P1.2 - Correctness, Reliability and Fault Injection
+
+Objective: validate correctness under failures across the **integrated single-node system**, not
+only at the transaction layer. Scope: extend the real child-process fault harness established in
+M3 (`REDUNT_FAULT_POINT`, `SIGABRT`) across the integrated path (`PLAN.md` §20.6).
+
+- [ ] Define the written **fault matrix** (minimum: crash before WAL write; after begin; after WAL sync before apply; after apply; during replay; during checkpoint; during an index update; during projection maintenance; during backup/restore).
+- [ ] Extend the **real child-process** fault harness across the integrated path (real process termination, never simulated by panics).
+- [ ] Crash during **index update** — automated test.
+- [ ] Crash during **projection maintenance** — automated test.
+- [ ] Crash during **backup/restore** — automated test.
+- [ ] Recovery invariants: all **committed** transactions survive and **no uncommitted** transaction is visible, across the whole system.
+- [ ] Indexes and projections are **consistent with source** after recovery.
+- [ ] Recovery is **idempotent** under repeated crash/recover cycles.
+- [ ] Written **correctness report** (matrix, invariants, residual gaps).
+
+**Completion criteria** (`PLAN.md` §20.6): every fault point in the matrix has an automated test;
+the M3 commit/visibility invariant holds system-wide after recovery; indexes/projections are
+consistent with source; recovery is idempotent; the report is written.
+
+### P1.3 - Performance and Benchmark Validation
+
+Objective: establish **reproducible benchmark evidence** for the single-node system, completing the
+benchmark report (`PLAN.md` §12). Scope: close the pending cells in
+`docs/plans/benchmarks/results.md` (`PLAN.md` §20.7).
+
+- [ ] **Exp4** — incremental maintenance vs recompute, fan-out, lag.
+- [ ] **Exp5** — query-backed (`QUERY MIMIC`) fields at ≥1M children.
+- [ ] **Exp6 / REC-5** — core scaling.
+- [ ] **Exp7 / REC-3** — partition count and hashing spread.
+- [ ] **REC-4** — UUIDv7 storage + hotspot behaviour.
+- [ ] **REC-6** — record-format reference evaluation.
+- [ ] Larger tiers (100k / 1M / 10M) where feasible.
+- [ ] Reproducibility metadata recorded for every number (dataset, hardware, OS, Rust version, dependency revisions, configuration).
+- [ ] Percentiles (p50/p95/p99/max) and throughput reported.
+- [ ] Fill the Exp4–Exp7 cells in `results.md`; update `conclusions.md`.
+- [ ] `methodology.md` + `environment.md` fully describe how to reproduce every recorded number.
+
+**Completion criteria** (`PLAN.md` §20.7): every §12.1 dimension has a measured value or an
+**explicit, justified** N/A; Exp4–Exp7 filled and `conclusions.md` updated; reproduction fully
+documented; **no number fabricated or estimated**.
+
+### P1.4 - Production Operations and Security Hardening
+
+Objective: harden the single-node process for production-like operations and security
+(`PLAN.md` §20.8).
+
+- [ ] Structured **`tracing`** logs emitted and observable (the configuration knobs already exist).
+- [ ] Remaining **§8 recovery metrics** — `wal_bytes_replayed`, `frames_replayed`, `checkpoint_lsn` — emitted by extending the WAL replay API.
+- [ ] **Wire authentication** (real implementation, not a placeholder).
+- [ ] **Wire TLS** (real implementation, not a placeholder).
+- [ ] **Connection pooling**.
+- [ ] Hardened configuration.
+- [ ] Operator **runbook** (startup, inspection, backup/restore, failure handling).
+- [ ] Operationalized backup/restore, verified by a test.
+
+**Completion criteria** (`PLAN.md` §20.8): WS10 acceptance holds with tracing included (metrics
+scrapeable, health/readiness real, lag/placement inspectable, backup/restore tested); the wire is
+**authenticated and encrypted**; structured logs are emitted; the runbook is written.
+
+### P1.5 - Actual Distributed Execution
+
+Objective: implement **actual** multi-node execution by wiring partitioning, the cluster control
+plane, and real replication into the server's request path (`PLAN.md` §20.9).
+
+- [ ] **Node transport** (multi-node messaging).
+- [ ] **VP-based cross-node routing** in the server request path.
+- [ ] **Control plane drives live placement and rebalancing** from the immutable map snapshot.
+- [ ] **Replication via an established consensus library** (OpenRaft or `etcd-io/raft`, verified in the Experiment 8 spike), replacing the M8 simulator:
+  - [ ] per-partition Raft groups;
+  - [ ] quorum writes;
+  - [ ] leader-based writes;
+  - [ ] follower reads with reported lag;
+  - [ ] log compaction + snapshot transfer;
+  - [ ] membership change.
+- [ ] Colocated single-partition writes remain the fast path.
+- [ ] **No custom Raft** (`replication.md` §10); **no distributed transactions** (still deferred, ADR-005).
+
+**Completion criteria** (`PLAN.md` §20.9; WS7 + WS8 + WS9 acceptance met in the **running**
+multi-node process): quorum (2/3) durability surviving one replica loss; leader failover with no
+committed-data loss; snapshot-then-incremental replica catch-up; no single global consensus group;
+failure-domain-spread placement with safe migration (snapshot → catch-up → epoch bump → activate →
+retire); routing never `hash % node_count`, stale owners fenced by epoch; control plane off the
+write path.
+
+### P1.6 - Distributed Correctness, Recovery and Scalability Validation
+
+Objective: validate consistency, replication, and recovery across the cluster (`PLAN.md` §20.10).
+
+- [ ] **Real multi-node test harness** (no mocks).
+- [ ] Cluster-scale fault injection: node crash; network partition / split-brain; replica loss; rolling restarts; rebalancing under load.
+- [ ] Validate **advertised read consistency** (linearizable leader/lease reads; bounded-stale follower reads).
+- [ ] Recovery and **rebalance convergence** under load.
+- [ ] Cluster-wide backup/restore.
+- [ ] Scale / load validation.
+- [ ] Encode the consistency/durability **contract as tests** (`redunt-replica` `contract.rs`); every failure mode has a test.
+- [ ] Written **distributed-correctness report** (scenarios, checked invariants, residual risks).
+
+**Completion criteria** (`PLAN.md` §20.10): defined failure scenarios complete with **no
+committed-data loss** and **no split-brain** (ownership fencing verified); reads satisfy their
+advertised consistency with follower reads never overstating freshness; recovery/rebalancing
+converge under load without data loss; the report is written.
+
+> Cross-references: `PLAN.md` §20 (roadmap + gates + permanent rules) ·
+> `docs/plans/architecture/phase-1-roadmap.md` (WS1–WS10 acceptance criteria) ·
+> `.checkpoint.md` (exact current position + stop conditions).

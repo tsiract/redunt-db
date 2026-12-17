@@ -718,7 +718,16 @@ Objective: validate consistency, replication, and recovery across the cluster (`
   caller accepts only within its bound; a leader failover loses no committed data (the
   successor's strong read still observes the whole committed prefix), plus a proptest over
   RF-3..5 groups asserting the never-overstate invariant.
-- [ ] Recovery and **rebalance convergence** under load.
+- [x] **Recovery and rebalance convergence under load.** **P1.6d.** `crates/redunt-cluster/tests/
+  rebalance_convergence.rs` drives membership changes at the control-plane/router boundary the
+  server uses: a rebalance plans inertly (the live map is untouched, every migration starts at
+  `Snapshot`) and installs only at the atomic `EpochBump` cut-over, fencing every old owner; the
+  write path keeps routing from its cached snapshot and adopts a new map only when pushed, never
+  rolling back to an older epoch; a rebalance driven **concurrently with a live load** (routing
+  keys through the held map) converges and the load never observes an invalid route; and a
+  sequence of joins/leaves (including a leave-then-rejoin recovery) converges every turn with no
+  VP — and so no record — lost or split (`vp_count` and every VP's records invariant), landing on
+  a **fixed point** whose placement is a function of the final membership only.
 - [ ] Cluster-wide backup/restore.
 - [ ] Scale / load validation.
 - [ ] Encode the consistency/durability **contract as tests** (`redunt-replica` `contract.rs`); every failure mode has a test.

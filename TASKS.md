@@ -706,7 +706,18 @@ Objective: validate consistency, replication, and recovery across the cluster (`
   exactly one side and no other — no double-serve); **rolling restart** (every node restarted in
   turn keeps its placement and loses no committed row); and **majority loss** (two of three nodes
   down loses no committed data once they return).
-- [ ] Validate **advertised read consistency** (linearizable leader/lease reads; bounded-stale follower reads).
+- [x] **Validate advertised read consistency.** **P1.6c.** `crates/redunt-replica/tests/
+  read_consistency.rs` checks the three advertised read modes against a live `RaftGroup` (the
+  real `etcd-io/raft` path, not the M8 simulator): **linearizable leader reads** observe every
+  prior commit (after each quorum-acked write the leader is at the group's committed index and
+  serves the just-committed command) and never observe an uncommitted (below-quorum `Pending`)
+  write; **lease reads** are linearizable in steady state (same committed view, term/leader
+  unmoved); **bounded-stale follower reads** never overstate freshness — the reported index is
+  exactly the replica's own applied index, the reported lag is the true distance to the group's
+  committed index, the index is always ≤ the group commit, and a `Consistency::BoundedStale`
+  caller accepts only within its bound; a leader failover loses no committed data (the
+  successor's strong read still observes the whole committed prefix), plus a proptest over
+  RF-3..5 groups asserting the never-overstate invariant.
 - [ ] Recovery and **rebalance convergence** under load.
 - [ ] Cluster-wide backup/restore.
 - [ ] Scale / load validation.

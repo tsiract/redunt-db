@@ -4,9 +4,10 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` todo · `[!]` blocked.
 Scope note: the earlier "documentation first" directive is **superseded**. Documentation is
 complete; a Phase 0 **execution** directive authorized the Rust prototypes, which have now
 started — M1 (record storage), M2 (indexing), **M3 (single-node transactions + crash
-recovery)**, and **M4 (physical projection engine — M4.1–M4.5)** are implemented; M3 is
-measured. Later milestones (query-backed fields, concurrency, partitioning, replication) are
-still not started.
+recovery)**, **M4 (physical projection engine — M4.1–M4.5)**, and **M5 (query execution +
+query-backed `QUERY MIMIC` fields)** are implemented; M3 is measured. Later milestones
+(concurrency runtime, partitioning, replication, cluster management, operability) are still
+not started.
 
 A 2026-12-17 **competitive-research re-validation** (delivered as
 `docs/plans/reports/phase0-competitive-reassessment.md` and
@@ -94,7 +95,7 @@ Cross-system synthesis:
 - [x] `docs/plans/benchmarks/results.md` (Exp1 storage + codec, Exp2 indexing, **Exp3 transactions/WAL** measured — §3–§6; Exp4–Exp7 pending)
 - [x] `docs/plans/benchmarks/conclusions.md` (findings F1–F7 + limitations recorded; remaining questions pending)
 
-## F. Prototype implementation (Deliverable C — code portion) — IN PROGRESS (M1 + M2 + Phase 0.2 + M3 + M4 done)
+## F. Prototype implementation (Deliverable C — code portion) — IN PROGRESS (M1 + M2 + Phase 0.2 + M3 + M4 + M5 done)
 
 - [x] Scaffold Rust workspace (`Cargo.toml`, `Cargo.lock`, `crates/`, `rust-toolchain.toml`)
 - [x] `Makefile` with `dev`, `kill`, `check`, `test`, `bench`, `clean` (active; no docs-stage no-ops)
@@ -189,12 +190,44 @@ operator set (`projection-engine.md` §3, ADR-006); the whole engine is not clai
   in a row projection (explicit `Error::Unsupported`); sync-mode-specific atomic source abort
   (REC-9 second half); Exp4 (incremental-vs-recompute, fan-out, lag) still pending.
 
+### F.4 M5 — query execution (`redunt-query`, `QUERY MIMIC` fields)
+
+Delivered in the new `redunt-query` crate (`crates/redunt-query`); the **flat pipeline**
+(`query-execution.md` QE-1), not a SQL engine (QE-6 fail-loud scope).
+
+- [x] **Flat pipeline** (`src/exec.rs`): scan / index seek → residual filter → keyset bound →
+  column projection → sort → limit → page + cursor, with row/page/group ceilings enforced as
+  hard errors ([`Error::ResourceLimit`]), never silent truncation (ADR-008).
+- [x] **Heuristic planner** (`src/plan.rs`, QE-3/QE-4/§5.1): hash-equality seek, ordered
+  prefix/range scans, `OrderedScan` (an index used purely to provide a requested sort), and a
+  full-scan fallback — scored so a usable index prefix is never silently ignored; `Plan::satisfies_sort`
+  makes "does the access path provide the order" a first-class property.
+- [x] **Two execution modes** (`src/exec.rs`): a bounded **ordered stream** (keyset exact,
+  scan stops one row past the page, memory `O(page)`) when the plan provides the sort, and a
+  **blocking sort** bounded by `max_rows_scanned` otherwise; both order by the single shared
+  `compare_positions`, so streaming and cursor resumption never disagree.
+- [x] **Predicates & keyset pagination** (`src/predicate.rs`, `src/cursor.rs`): SQL 3-valued
+  logic (NULL never matches a comparison), top-level range extraction for the planner, and a
+  snapshot-carrying opaque cursor; a proptest proves page-walk is a stable bijection.
+- [x] **Streaming aggregation** (`src/aggregate.rs`): `COUNT`/`SUM`/`MIN`/`MAX`, grouped with a
+  bounded group ceiling.
+- [x] **Query-backed (`QUERY MIMIC`) fields** (`src/mimic.rs`): `QueryBackedField` +
+  `MimicResolver::resolve` — an indexed sub-query (lookup or hash-equality) resolved on demand,
+  with the nested query's limits capped by the parent's budget; **implemented, not deferred**.
+- [x] Order agreement: the executor, keyset cursor, and canonical `IndexKey` codec share one
+  total order (`src/value.rs::cmp_values`, `rank`), so a sort and an index scan are byte-identical.
+- [x] Integration tests (`tests/mimic_pagination.rs`): keyset pagination bijection (proptest),
+  hot-parent pages bounded + full coverage, unindexed resolution falls back to scan but stays
+  correct, blocking sort across pages on a non-indexed column.
+- [ ] **Deferred (out of scope for M5):** SQL surface/parser; JOIN execution (QE-1 — expressed as
+  query-backed fields); distributed/shard-parallel query; Exp5 at ≥1M children (benchmark pending).
+
 Then the later milestones:
 
 - [x] `redunt-tx`: WAL + transactions (snapshot isolation) — **M3**
 - [x] `redunt-projection` (durable catalog, declarations, backfill, incremental maintenance) — **M4**
-- [ ] `redunt-query` (filter + query-backed field execution) — M5 (query-backed fields
-  **deferred** per REC-10)
+- [x] `redunt-query` (filter + sort + aggregate + query-backed field execution) — **M5**
+  (query-backed `QUERY MIMIC` fields implemented, not deferred — see F.4)
 - [ ] `redunt-partition` (virtual partitions, placement, epochs) — M7
 - [ ] Replication feasibility using an established Raft library — M8
 

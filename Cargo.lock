@@ -833,6 +833,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "redunt-query"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "redunt-core",
+ "redunt-index",
+ "redunt-storage",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "redunt-server"
 version = "0.0.0"
 dependencies = [

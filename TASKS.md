@@ -745,7 +745,20 @@ Objective: validate consistency, replication, and recovery across the cluster (`
   the member set (the load really fanned out over the larger cluster), and every committed row is
   durable and reachable through **every** node — so concurrent load on a larger cluster loses no
   acknowledged write and never makes a committed row unreadable.
-- [ ] Encode the consistency/durability **contract as tests** (`redunt-replica` `contract.rs`); every failure mode has a test.
+- [x] Encode the consistency/durability **contract as tests** (`redunt-replica` `contract.rs`); every failure mode has a test.
+  **P1.6g.** `crates/redunt-replica/tests/contract.rs` enforces every field of the encoded
+  `ConsistencyContract` against the **real** `RaftGroup` (`etcd-io/raft`, not the M8 simulator), so
+  the published contract cannot drift from behaviour. Each failure mode has a test: **quorum &
+  tolerance** (a commit needs a majority, exactly `tolerates_replica_failures` followers may be lost
+  and still commit, one more loss leaves the write `Pending` with the commit index unmoved);
+  **durability through replica loss** (a committed prefix survives a follower loss and the loser
+  catches up to the commit index on revive); **no last-write-wins on leader failure** (losing the
+  leader makes writes fail with `Error::NoLeader` until an election, then commit resumes);
+  **leader-only writes** (a non-leader is rejected with `Error::NotLeader`); **per-partition
+  independence** (failing over one VP's group leaves a sibling VP's term/commit/leader untouched,
+  and one group below quorum cannot commit while another still does — no global consensus group,
+  no 2PC); and **the published contract** (`phase1_default()`'s numbers equal the computed
+  `quorum`/`tolerated_replica_failures`, matching `describe()`).
 - [ ] Written **distributed-correctness report** (scenarios, checked invariants, residual risks).
 
 **Completion criteria** (`PLAN.md` §20.10): defined failure scenarios complete with **no

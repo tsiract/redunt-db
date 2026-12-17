@@ -759,12 +759,33 @@ Objective: validate consistency, replication, and recovery across the cluster (`
   and one group below quorum cannot commit while another still does — no global consensus group,
   no 2PC); and **the published contract** (`phase1_default()`'s numbers equal the computed
   `quorum`/`tolerated_replica_failures`, matching `describe()`).
-- [ ] Written **distributed-correctness report** (scenarios, checked invariants, residual risks).
+- [x] Written **distributed-correctness report** (scenarios, checked invariants, residual risks).
+  **P1.6h.** The report is
+  [`docs/plans/reports/phase1-p1.6-distributed-correctness-report.md`](docs/plans/reports/phase1-p1.6-distributed-correctness-report.md):
+  it records the twelve failure scenarios, the invariants each one checks and the automated test
+  that asserts it, the evidence suites, a trace of the four completion gates, and the honest
+  residual risks.
 
 **Completion criteria** (`PLAN.md` §20.10): defined failure scenarios complete with **no
 committed-data loss** and **no split-brain** (ownership fencing verified); reads satisfy their
 advertised consistency with follower reads never overstating freshness; recovery/rebalancing
 converge under load without data loss; the report is written.
+
+> **Status: all four completion gates are met.** The real multi-node harness (no mocks) is the
+> test-only `cluster_node` binary plus
+> [`crates/redunt-server/tests/distributed.rs`](crates/redunt-server/tests/distributed.rs) (9
+> tests: boot/routing, node crash+restart, network partition, split-brain, rolling restart,
+> majority loss, cluster-wide backup/restore, five-node concurrent load); advertised read
+> consistency is validated against a live `RaftGroup` in
+> [`crates/redunt-replica/tests/read_consistency.rs`](crates/redunt-replica/tests/read_consistency.rs)
+> (7 tests); recovery/rebalance convergence under load is validated in
+> [`crates/redunt-cluster/tests/rebalance_convergence.rs`](crates/redunt-cluster/tests/rebalance_convergence.rs)
+> (4 tests); and the encoded consistency/durability contract is enforced against the real
+> `RaftGroup` in
+> [`crates/redunt-replica/tests/contract.rs`](crates/redunt-replica/tests/contract.rs) (7 tests).
+> The report is
+> [`docs/plans/reports/phase1-p1.6-distributed-correctness-report.md`](docs/plans/reports/phase1-p1.6-distributed-correctness-report.md).
+> `make check` is green. P1.6 awaits **explicit acceptance**.
 
 > Cross-references: `PLAN.md` §20 (roadmap + gates + permanent rules) ·
 > `docs/plans/architecture/phase-1-roadmap.md` (WS1–WS10 acceptance criteria) ·

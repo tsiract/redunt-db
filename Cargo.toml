@@ -34,6 +34,12 @@ thiserror = "2.0"
 # installs an `EnvFilter`-driven formatter (human-readable text or NDJSON).
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+# Wire authentication (P1.4c). HMAC-SHA256 over a per-connection server nonce —
+# the RustCrypto primitives, not bespoke cryptography — with `getrandom` as the
+# OS entropy source for the challenge nonce.
+hmac = "0.12"
+sha2 = "0.10"
+getrandom = "0.4"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 redb = "2.4"

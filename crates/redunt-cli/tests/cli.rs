@@ -5,10 +5,11 @@
 use std::net::SocketAddr;
 use std::thread;
 
-use redunt_cli::{execute, parse, Command};
+use redunt_cli::{execute, execute_with, parse, Command, Context};
 use redunt_core::schema::ColumnId;
 use redunt_core::Value;
 use redunt_index::IndexKind;
+use redunt_server::auth::AuthConfig;
 use redunt_server::config::ServerConfig;
 use redunt_server::protocol::{read_response, write_request, Request};
 use redunt_server::runtime::Server;
@@ -157,5 +158,44 @@ fn parse_routes_server_and_local_commands() {
     assert!(matches!(
         parse(&["backup".into()]).unwrap_err(),
         redunt_cli::CliError::Usage(_)
+    ));
+}
+
+/// Boot a server that requires authentication as `alice`/`s3cret`.
+fn boot_authed(dir: &std::path::Path) -> SocketAddr {
+    let mut cfg =
+        ServerConfig::new("127.0.0.1:0".parse().unwrap(), dir.to_path_buf(), 2, 8).unwrap();
+    cfg.auth = AuthConfig::required([("alice", "s3cret")]).unwrap();
+    let server = Server::bind(&cfg).unwrap();
+    let addr = server.local_addr().unwrap();
+    thread::spawn(move || {
+        let _ = server.run();
+    });
+    addr
+}
+
+#[test]
+fn cli_authenticates_against_a_hardened_server() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let addr = boot_authed(tmp.path());
+
+    // Anonymous access to a hardened server is refused.
+    assert!(matches!(
+        execute(Command::Ping { addr }),
+        Err(redunt_cli::CliError::Server(_))
+    ));
+
+    // Supplying credentials authenticates and the command succeeds over the wire.
+    let ctx = Context::credentials("alice", "s3cret");
+    assert_eq!(
+        execute_with(Command::Ping { addr }, &ctx).unwrap().trim(),
+        "pong"
+    );
+
+    // Wrong credentials are refused too.
+    let bad = Context::credentials("alice", "nope");
+    assert!(matches!(
+        execute_with(Command::Ping { addr }, &bad),
+        Err(redunt_cli::CliError::Server(_))
     ));
 }

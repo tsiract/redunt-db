@@ -174,6 +174,14 @@ impl Shard {
                     message: "operational requests are answered by the runtime, not a shard".into(),
                 };
             }
+            // Authentication is a per-connection concern handled by the runtime's
+            // handshake; it never routes to a shard (P1.4c).
+            Request::AuthStart | Request::Authenticate { .. } => {
+                return Response::Error {
+                    code: ErrorCode::BadRequest as u16,
+                    message: "authentication is handled by the runtime, not a shard".into(),
+                };
+            }
             Request::CreateTable { name } => self.create_table(&name),
             Request::Insert { table, records } => self.insert(&table, records),
             Request::Get { table, id } => self.get(&table, id),

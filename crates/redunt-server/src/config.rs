@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use redunt_query::QueryLimits;
 
+use crate::auth::AuthConfig;
 use crate::logging::LoggingConfig;
 
 /// Runtime and wire configuration for one single-node `redunt-server` process.
@@ -28,6 +29,9 @@ pub struct ServerConfig {
     /// Structured-logging configuration (`REDUNT_LOG`/`RUST_LOG` +
     /// `REDUNT_LOG_FORMAT`). Used by [`crate::logging::init`] at startup.
     pub logging: LoggingConfig,
+    /// Wire-authentication configuration (`REDUNT_AUTH` + `REDUNT_AUTH_USERS`).
+    /// Default is disabled so `make dev` needs no environment (P1.4c).
+    pub auth: AuthConfig,
 }
 
 /// The default wire port.
@@ -64,8 +68,10 @@ impl ServerConfig {
             Err(_) => DEFAULT_QUEUE_DEPTH,
         };
         let logging = LoggingConfig::from_env().map_err(|e| ConfigError::Logging(e.to_string()))?;
+        let auth = AuthConfig::from_env().map_err(|e| ConfigError::Auth(e.to_string()))?;
         let mut config = Self::new(bind, data_dir, shards, queue_depth)?;
         config.logging = logging;
+        config.auth = auth;
         Ok(config)
     }
 
@@ -89,6 +95,7 @@ impl ServerConfig {
             queue_depth,
             limits: QueryLimits::default(),
             logging: LoggingConfig::default(),
+            auth: AuthConfig::disabled(),
         })
     }
 }
@@ -114,6 +121,9 @@ pub enum ConfigError {
     /// The logging configuration was invalid.
     #[error("invalid logging configuration: {0}")]
     Logging(String),
+    /// The wire-authentication configuration was invalid.
+    #[error("invalid authentication configuration: {0}")]
+    Auth(String),
 }
 
 /// One shard per available core, capped so a tiny container does not spawn dozens

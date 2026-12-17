@@ -16,6 +16,7 @@
 //! and clustering remain later milestones (P1.2+); nothing here pretends to
 //! provide them.
 
+pub mod auth;
 pub mod config;
 pub mod logging;
 pub mod observability;

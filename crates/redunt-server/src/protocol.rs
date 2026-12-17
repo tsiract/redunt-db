@@ -273,6 +273,19 @@ pub enum Request {
     },
     /// List every maintained projection (P1.1).
     ListProjections,
+    /// Begin authentication: ask the server for a challenge nonce. Sent as the
+    /// first frame on a connection when the client holds credentials; a server
+    /// that does not require authentication answers [`Response::AuthOk`]
+    /// immediately (wire authentication, P1.4c).
+    AuthStart,
+    /// Answer the server's challenge with a username and its proof — the
+    /// `HMAC-SHA256(secret, nonce)` the server recomputes and verifies (P1.4c).
+    Authenticate {
+        /// The client's username.
+        user: String,
+        /// The HMAC-SHA256 proof over the server's challenge nonce.
+        proof: Vec<u8>,
+    },
 }
 
 /// A server response.
@@ -333,6 +346,15 @@ pub enum Response {
     },
     /// Reply to [`Request::ListProjections`].
     Projections(Vec<WireProjection>),
+    /// Reply to [`Request::AuthStart`] on a server that requires authentication:
+    /// a fresh nonce to prove against (P1.4c).
+    AuthChallenge {
+        /// The challenge nonce.
+        nonce: Vec<u8>,
+    },
+    /// The connection is authenticated (or authentication is not required): the
+    /// handshake succeeded and requests may proceed (P1.4c).
+    AuthOk,
     /// A typed error; the code distinguishes not-found, conflict, etc.
     Error {
         /// Stable error code (see [`ErrorCode`]).
@@ -356,6 +378,8 @@ pub enum ErrorCode {
     BadRequest = 4,
     /// A resource ceiling was hit.
     ResourceLimit = 5,
+    /// The connection is not authenticated (wire authentication, P1.4c).
+    Unauthorized = 6,
     /// Any other internal error.
     Internal = 255,
 }
@@ -554,6 +578,18 @@ fn read_string(buf: &[u8], pos: &mut usize) -> Result<String> {
         .map_err(|_| ProtocolError::Malformed { what: "string" })
 }
 
+/// Write a length-prefixed byte string (e.g. a nonce or an auth proof).
+fn write_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
+    write_uvarint(buf, bytes.len() as u64);
+    buf.extend_from_slice(bytes);
+}
+
+/// Read a length-prefixed byte string written by [`write_bytes`].
+fn read_bytes_field(buf: &[u8], pos: &mut usize) -> Result<Vec<u8>> {
+    let len = checked_len(buf, pos, "bytes")?;
+    Ok(take(buf, pos, len, "bytes")?.to_vec())
+}
+
 /// Write an optional bytestring (present flag + length-prefixed bytes).
 fn write_opt_bytes(buf: &mut Vec<u8>, value: &Option<Vec<u8>>) {
     match value {
@@ -721,6 +757,8 @@ const KIND_LIST_INDEXES: u8 = 0x10;
 const KIND_CREATE_PROJECTION: u8 = 0x11;
 const KIND_DROP_PROJECTION: u8 = 0x12;
 const KIND_LIST_PROJECTIONS: u8 = 0x13;
+const KIND_AUTH_START: u8 = 0x14;
+const KIND_AUTHENTICATE: u8 = 0x15;
 const KIND_PONG: u8 = 0x81;
 const KIND_HEALTH_RES: u8 = 0x82;
 const KIND_TABLE_CREATED: u8 = 0x83;
@@ -740,6 +778,8 @@ const KIND_INDEXES: u8 = 0x90;
 const KIND_PROJECTION_CREATED: u8 = 0x91;
 const KIND_PROJECTION_DROPPED: u8 = 0x92;
 const KIND_PROJECTIONS: u8 = 0x93;
+const KIND_AUTH_CHALLENGE: u8 = 0x94;
+const KIND_AUTH_OK: u8 = 0x95;
 const KIND_ERROR: u8 = 0xff;
 
 fn encode_body(kind: u8, args: Vec<u8>) -> Vec<u8> {
@@ -772,6 +812,8 @@ pub fn encode_request(req: &Request) -> Vec<u8> {
         Request::CreateProjection { .. } => KIND_CREATE_PROJECTION,
         Request::DropProjection { .. } => KIND_DROP_PROJECTION,
         Request::ListProjections => KIND_LIST_PROJECTIONS,
+        Request::AuthStart => KIND_AUTH_START,
+        Request::Authenticate { .. } => KIND_AUTHENTICATE,
     };
     let mut args = Vec::new();
     match req {
@@ -870,6 +912,11 @@ pub fn encode_request(req: &Request) -> Vec<u8> {
             args.push(u8::from(*build));
         }
         Request::DropProjection { name } => write_string(&mut args, name),
+        Request::AuthStart => {}
+        Request::Authenticate { user, proof } => {
+            write_string(&mut args, user);
+            write_bytes(&mut args, proof);
+        }
     }
     frame(encode_body(kind, args))
 }
@@ -896,11 +943,13 @@ pub fn encode_response(resp: &Response) -> Vec<u8> {
         Response::ProjectionCreated { .. } => KIND_PROJECTION_CREATED,
         Response::ProjectionDropped { .. } => KIND_PROJECTION_DROPPED,
         Response::Projections(_) => KIND_PROJECTIONS,
+        Response::AuthChallenge { .. } => KIND_AUTH_CHALLENGE,
+        Response::AuthOk => KIND_AUTH_OK,
         Response::Error { .. } => KIND_ERROR,
     };
     let mut args = Vec::new();
     match resp {
-        Response::Pong | Response::Updated | Response::Deleted => {}
+        Response::Pong | Response::Updated | Response::Deleted | Response::AuthOk => {}
         Response::Health(h) => {
             write_string(&mut args, &h.status);
             write_uvarint(&mut args, h.shards as u64);
@@ -949,6 +998,7 @@ pub fn encode_response(resp: &Response) -> Vec<u8> {
                 write_uvarint(&mut args, zigzag_i64(lag.last_successful_sync_micros));
             }
         }
+        Response::AuthChallenge { nonce } => write_bytes(&mut args, nonce),
         Response::Error { code, message } => {
             write_uvarint(&mut args, u64::from(*code));
             write_string(&mut args, message);
@@ -1043,6 +1093,11 @@ fn decode_request(body: &[u8]) -> Result<Request> {
         }
         KIND_DROP_PROJECTION => Request::DropProjection {
             name: read_string(body, &mut pos)?,
+        },
+        KIND_AUTH_START => Request::AuthStart,
+        KIND_AUTHENTICATE => Request::Authenticate {
+            user: read_string(body, &mut pos)?,
+            proof: read_bytes_field(body, &mut pos)?,
         },
         KIND_CREATE_TABLE => Request::CreateTable {
             name: read_string(body, &mut pos)?,
@@ -1246,6 +1301,10 @@ fn decode_response(body: &[u8]) -> Result<Response> {
             }
             Response::Projections(projections)
         }
+        KIND_AUTH_CHALLENGE => Response::AuthChallenge {
+            nonce: read_bytes_field(body, &mut pos)?,
+        },
+        KIND_AUTH_OK => Response::AuthOk,
         KIND_ERROR => Response::Error {
             code: read_uvarint(body, &mut pos).map_err(uvarint)? as u16,
             message: read_string(body, &mut pos)?,
@@ -1534,6 +1593,23 @@ mod tests {
             rows: 42,
             last_successful_sync_micros: -5,
         }]));
+        roundtrip_response(Response::AuthChallenge {
+            nonce: vec![0u8; 32],
+        });
+        roundtrip_response(Response::AuthOk);
+    }
+
+    #[test]
+    fn auth_requests_roundtrip() {
+        roundtrip_request(Request::AuthStart);
+        roundtrip_request(Request::Authenticate {
+            user: "alice".into(),
+            proof: vec![7u8; 32],
+        });
+        roundtrip_request(Request::Authenticate {
+            user: "bob".into(),
+            proof: Vec::new(),
+        });
     }
 
     #[test]

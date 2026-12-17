@@ -22,6 +22,7 @@ use std::path::PathBuf;
 use redunt_core::schema::ColumnId;
 use redunt_index::IndexKind;
 use redunt_ops::{backup_dir, restore_dir, OpsError};
+use redunt_server::auth;
 use redunt_server::config::{ConfigError, ServerConfig};
 use redunt_server::protocol::{read_response, write_request, ProtocolError, Request, Response};
 
@@ -52,8 +53,13 @@ LOCAL COMMANDS:
     restore --archive <archive> --dir <dir>    Restore into a data directory
 
 OPTIONS:
-    --addr <host:port>   Server address (default: DEV_BIND/DEV_PORT env)
-    --columns is a comma-separated list of numeric column ids (e.g. 2,3)";
+    --addr <host:port>        Server address (default: DEV_BIND/DEV_PORT env)
+    --user <name>             Username to authenticate with (or REDUNT_USER)
+    --password <secret>       Password to authenticate with (or REDUNT_PASSWORD)
+    --columns is a comma-separated list of numeric column ids (e.g. 2,3)
+
+When --user/--password are given (or REDUNT_USER/REDUNT_PASSWORD are set), the
+CLI proves them in the wire handshake before sending any request.";
 
 /// A parsed CLI command.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,6 +132,59 @@ pub enum CliError {
 /// Convenience result for CLI parse/execute.
 pub type Result<T> = std::result::Result<T, CliError>;
 
+/// A username/password pair the CLI proves to the server during the wire
+/// handshake (P1.4c).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Credentials {
+    /// The username.
+    pub user: String,
+    /// The shared secret proved (never sent) in the handshake.
+    pub password: String,
+}
+
+/// How a server command connects: the optional credentials to authenticate with.
+///
+/// The [`Default`] (anonymous) connects to servers that do not require
+/// authentication, which keeps the existing operator workflow unchanged.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Context {
+    credentials: Option<Credentials>,
+}
+
+impl Context {
+    /// Connect anonymously (no handshake).
+    pub fn anonymous() -> Self {
+        Context { credentials: None }
+    }
+
+    /// Authenticate as `user` with `password` in the handshake.
+    pub fn credentials(user: impl Into<String>, password: impl Into<String>) -> Self {
+        Context {
+            credentials: Some(Credentials {
+                user: user.into(),
+                password: password.into(),
+            }),
+        }
+    }
+
+    /// Resolve credentials from `--user`/`--password`, falling back to
+    /// `REDUNT_USER`/`REDUNT_PASSWORD`. Both must be supplied together or not at
+    /// all; supplying only one is a usage error.
+    pub fn from_args(args: &[String]) -> Result<Self> {
+        let user = optional_flag(args, "--user")?.or_else(|| std::env::var("REDUNT_USER").ok());
+        let password =
+            optional_flag(args, "--password")?.or_else(|| std::env::var("REDUNT_PASSWORD").ok());
+        match (user, password) {
+            (None, None) => Ok(Context::anonymous()),
+            (Some(user), Some(password)) => Ok(Context::credentials(user, password)),
+            _ => Err(CliError::Usage(
+                "--user and --password must be supplied together (or set REDUNT_USER/REDUNT_PASSWORD)"
+                    .into(),
+            )),
+        }
+    }
+}
+
 /// Parse arguments (excluding `argv[0]`) into a [`Command`].
 pub fn parse(args: &[String]) -> Result<Command> {
     let Some(sub) = args.first().map(String::as_str) else {
@@ -197,7 +256,18 @@ pub fn parse(args: &[String]) -> Result<Command> {
 }
 
 /// Execute a parsed command and return the text to print.
+///
+/// Connects anonymously; use [`execute_with`] to authenticate.
 pub fn execute(cmd: Command) -> Result<String> {
+    execute_with(cmd, &Context::anonymous())
+}
+
+/// Execute a parsed command, connecting with the given [`Context`] (which may
+/// carry credentials for the wire handshake).
+pub fn execute_with(cmd: Command, ctx: &Context) -> Result<String> {
+    // Every server command connects with the same context; binding it once here
+    // keeps each arm's `call(addr, &req)` identical to the anonymous path.
+    let call = |addr: SocketAddr, req: &Request| call_server(addr, req, ctx);
     match cmd {
         Command::Help => Ok(format!("{USAGE}\n")),
         Command::Backup { dir, out } => {
@@ -346,13 +416,16 @@ pub fn execute(cmd: Command) -> Result<String> {
 /// Parse and execute `args` (excluding `argv[0]`), printing the result.
 pub fn run(args: &[String]) -> Result<()> {
     let cmd = parse(args)?;
-    print!("{}", execute(cmd)?);
+    let ctx = Context::from_args(args)?;
+    print!("{}", execute_with(cmd, &ctx)?);
     Ok(())
 }
 
-/// Open one connection to `addr`, send `req`, and read the single reply.
-fn call(addr: SocketAddr, req: &Request) -> Result<Response> {
+/// Open one connection to `addr`, authenticate if the context carries
+/// credentials, send `req`, and read the single reply.
+fn call_server(addr: SocketAddr, req: &Request, ctx: &Context) -> Result<Response> {
     let mut stream = TcpStream::connect(addr)?;
+    authenticate_client(&mut stream, ctx)?;
     write_request(&mut stream, req)?;
     let resp = read_response(&mut stream)?
         .ok_or_else(|| CliError::Server("server closed the connection".into()))?;
@@ -361,6 +434,47 @@ fn call(addr: SocketAddr, req: &Request) -> Result<Response> {
             Err(CliError::Server(format!("code {code}: {message}")))
         }
         other => Ok(other),
+    }
+}
+
+/// Run the wire authentication handshake when credentials are configured.
+///
+/// The client opens the handshake with `AuthStart`; a server that requires
+/// authentication answers with a challenge nonce, which we prove with
+/// `HMAC-SHA256(password, nonce)`. A server that does not require authentication
+/// answers `AuthOk` immediately, so the same client works against both.
+fn authenticate_client(stream: &mut TcpStream, ctx: &Context) -> Result<()> {
+    let Some(creds) = &ctx.credentials else {
+        return Ok(());
+    };
+    write_request(stream, &Request::AuthStart)?;
+    match read_response(stream)? {
+        Some(Response::AuthOk) => Ok(()),
+        Some(Response::AuthChallenge { nonce }) => {
+            let proof = auth::proof(creds.password.as_bytes(), &nonce).to_vec();
+            write_request(
+                stream,
+                &Request::Authenticate {
+                    user: creds.user.clone(),
+                    proof,
+                },
+            )?;
+            match read_response(stream)? {
+                Some(Response::AuthOk) => Ok(()),
+                Some(Response::Error { code, message }) => Err(CliError::Server(format!(
+                    "authentication failed (code {code}): {message}"
+                ))),
+                other => Err(CliError::Server(format!(
+                    "unexpected response to authentication: {other:?}"
+                ))),
+            }
+        }
+        Some(Response::Error { code, message }) => Err(CliError::Server(format!(
+            "authentication failed (code {code}): {message}"
+        ))),
+        other => Err(CliError::Server(format!(
+            "unexpected response to authentication: {other:?}"
+        ))),
     }
 }
 

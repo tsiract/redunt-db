@@ -23,6 +23,7 @@ use std::time::Instant;
 use redunt_tx::RecoveryReport;
 use tracing::{debug, info, warn};
 
+use crate::auth::AuthConfig;
 use crate::config::ServerConfig;
 use crate::observability::Observability;
 use crate::protocol::{
@@ -43,6 +44,8 @@ struct Runtime {
     data_dir: PathBuf,
     /// Process metrics + health (WS10/M10).
     observability: Observability,
+    /// Wire-authentication policy (P1.4c); enforced per connection.
+    auth: AuthConfig,
     /// Process start, for uptime reporting.
     start: Instant,
 }
@@ -107,6 +110,7 @@ impl Runtime {
             shard_count: config.shards,
             data_dir: config.data_dir.clone(),
             observability,
+            auth: config.auth.clone(),
             start: Instant::now(),
         })
     }
@@ -120,6 +124,11 @@ impl Runtime {
         let (resp, is_write, is_error) = match req {
             Request::Ping => (Response::Pong, false, false),
             Request::Health => (Response::Health(self.health()), false, false),
+            // Authentication frames are consumed during the connection handshake
+            // (see `authenticate`). Reaching them here means the connection is
+            // already authenticated — or this server does not require auth — so
+            // acknowledge idempotently rather than misrouting them as table ops.
+            Request::AuthStart | Request::Authenticate { .. } => (Response::AuthOk, false, false),
             Request::ListTables => (Response::Tables(self.list_tables()), false, false),
             Request::Ready => (Response::Ready(self.readiness()), false, false),
             Request::Metrics => (Response::Metrics(self.observability.render()), false, false),
@@ -325,7 +334,9 @@ fn route_table(req: &Request) -> Option<&str> {
         | Request::Placement
         | Request::ProjectionLag
         | Request::ListProjections
-        | Request::DropProjection { .. } => None,
+        | Request::DropProjection { .. }
+        | Request::AuthStart
+        | Request::Authenticate { .. } => None,
     }
 }
 
@@ -344,19 +355,91 @@ fn is_write(req: &Request) -> bool {
     )
 }
 
-/// Serve one client connection: read frames, dispatch, write replies, until the
-/// peer closes or a framing error ends the conversation.
+/// Perform the challenge-response handshake when the runtime requires
+/// authentication (P1.4c). Returns `true` if the connection may proceed to serve
+/// requests; on `false` the caller closes the connection (an error frame has
+/// already been written where possible).
+fn authenticate(stream: &mut TcpStream, auth: &AuthConfig, peer: &str) -> bool {
+    if !auth.is_required() {
+        return true;
+    }
+    // The client opens the handshake; anything else is an unauthenticated request.
+    if !matches!(read_request(stream), Ok(Some(Request::AuthStart))) {
+        reject(stream, peer, "authentication required");
+        return false;
+    }
+    let nonce = match auth.nonce() {
+        Ok(nonce) => nonce,
+        Err(err) => {
+            warn!(peer, error = %err, "failed to generate an authentication nonce");
+            let _ = write_response(
+                stream,
+                &Response::Error {
+                    code: ErrorCode::Internal as u16,
+                    message: "authentication unavailable".into(),
+                },
+            );
+            return false;
+        }
+    };
+    if write_response(
+        stream,
+        &Response::AuthChallenge {
+            nonce: nonce.clone(),
+        },
+    )
+    .is_err()
+    {
+        return false;
+    }
+    match read_request(stream) {
+        Ok(Some(Request::Authenticate { user, proof })) => {
+            if !auth.verify(&user, &nonce, &proof) {
+                warn!(peer, user = %user, "authentication failed");
+                reject(stream, peer, "invalid credentials");
+                return false;
+            }
+            if write_response(stream, &Response::AuthOk).is_err() {
+                return false;
+            }
+            debug!(peer, user = %user, "connection authenticated");
+            true
+        }
+        _ => {
+            warn!(peer, "malformed authentication response");
+            reject(stream, peer, "invalid authentication response");
+            false
+        }
+    }
+}
+
+/// Write an `Unauthorized` error frame for a rejected connection.
+fn reject(stream: &mut TcpStream, peer: &str, message: &str) {
+    warn!(peer, message, "connection rejected");
+    let _ = write_response(
+        stream,
+        &Response::Error {
+            code: ErrorCode::Unauthorized as u16,
+            message: message.to_string(),
+        },
+    );
+}
+
+/// Serve one client connection: authenticate, then read frames, dispatch, write
+/// replies, until the peer closes or a framing error ends the conversation.
 fn serve_connection(mut stream: TcpStream, runtime: Arc<Runtime>) {
     let peer = stream
         .peer_addr()
         .map(|a| a.to_string())
         .unwrap_or_else(|_| "unknown".to_string());
     debug!(peer = %peer, "client connected");
-    // A clean EOF, a truncated frame, or a failed write all end the conversation.
-    while let Ok(Some(req)) = read_request(&mut stream) {
-        let resp = runtime.dispatch(req);
-        if write_response(&mut stream, &resp).is_err() {
-            break;
+    if authenticate(&mut stream, &runtime.auth, &peer) {
+        // A clean EOF, a truncated frame, or a failed write all end the conversation.
+        while let Ok(Some(req)) = read_request(&mut stream) {
+            let resp = runtime.dispatch(req);
+            if write_response(&mut stream, &resp).is_err() {
+                break;
+            }
         }
     }
     debug!(peer = %peer, "client disconnected");

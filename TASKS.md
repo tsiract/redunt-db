@@ -6,10 +6,11 @@ complete; a Phase 0 **execution** directive authorized the Rust prototypes, whic
 started — M1 (record storage), M2 (indexing), **M3 (single-node transactions + crash
 recovery)**, **M4 (physical projection engine — M4.1–M4.5)**, **M5 (query execution +
 query-backed `QUERY MIMIC` fields)**, **M6 (single-node database process + wire protocol +
-shard-per-core runtime)**, and **M7 (distributed partitioning: virtual partitions, rendezvous
-placement, epoch-stamped partition map, ownership fencing, migration simulator)** are
-implemented; M3 is measured. Later milestones (replication, cluster management, operability)
-are still not started.
+shard-per-core runtime)**, **M7 (distributed partitioning: virtual partitions, rendezvous
+placement, epoch-stamped partition map, ownership fencing, migration simulator)**, and
+**M8 (replication feasibility: per-partition log-shipping harness + encoded consistency/
+durability contract, no custom Raft)** are implemented; M3 is measured. Cluster management
+(M9) and operability (M10) are still not started.
 
 A 2026-12-17 **competitive-research re-validation** (delivered as
 `docs/plans/reports/phase0-competitive-reassessment.md` and
@@ -97,7 +98,7 @@ Cross-system synthesis:
 - [x] `docs/plans/benchmarks/results.md` (Exp1 storage + codec, Exp2 indexing, **Exp3 transactions/WAL** measured — §3–§6; Exp4–Exp7 pending)
 - [x] `docs/plans/benchmarks/conclusions.md` (findings F1–F7 + limitations recorded; remaining questions pending)
 
-## F. Prototype implementation (Deliverable C — code portion) — IN PROGRESS (M1 + M2 + Phase 0.2 + M3 + M4 + M5 + M6 + M7 done)
+## F. Prototype implementation (Deliverable C — code portion) — IN PROGRESS (M1 + M2 + Phase 0.2 + M3 + M4 + M5 + M6 + M7 + M8 done)
 
 - [x] Scaffold Rust workspace (`Cargo.toml`, `Cargo.lock`, `crates/`, `rust-toolchain.toml`)
 - [x] `Makefile` with `dev`, `kill`, `check`, `test`, `bench`, `clean` (active; no docs-stage no-ops)
@@ -108,6 +109,7 @@ Cross-system synthesis:
 - [x] `redunt-projection` (durable catalog, declarative definitions, snapshot backfill, incremental maintenance, incremental aggregates) — **M4**
 - [x] `redunt-server` (library + binary; **M6** wire protocol + shard-per-core runtime behind `make dev`)
 - [x] `redunt-partition` (fixed virtual partitions, rendezvous placement, epoch-stamped map + fencing, migration simulator) — **M7**
+- [x] `redunt-replica` (per-partition log-shipping harness: quorum commit, leader failover, snapshot/incremental catch-up, failure-domain spread, encoded consistency/durability contract) — **M8**
 - [x] `benches/` (Criterion) — `record_codec`, `index_lookup`, `storage_compare` (vs in-memory, redb, Fjall, SQLite), `transactions` (M3)
 - [x] `make check` green end-to-end (fmt + clippy `-D warnings` + build + tests)
 
@@ -304,6 +306,54 @@ runtime is single-node (local shard-per-core placement, ADR-008), and VP-based c
 needs the transport/control plane that M8/M9 introduce. No benchmark number is claimed — movement
 fractions are asserted as structural properties (Experiment 7 style), not measured throughput.
 
+### F.7 M8 — replication feasibility (`redunt-replica`)
+
+Delivered as a new, self-contained `crates/redunt-replica` library (`replication.md`; `phase-1-roadmap.md`
+WS8). It is a deterministic **log-shipping simulator** plus an encoded consistency/durability
+**contract** — **not** a consensus implementation: Phase 0 must not write a custom Raft
+(`replication.md` §10), so the real protocol is deferred to an established library (OpenRaft /
+`etcd-io/raft`) in the Experiment 8 spike. Dependency-light (only `thiserror` plus the sibling
+`redunt-partition` identity/placement types); performs no IO.
+
+- [x] **Replicated log** (`src/log.rs`): term-stamped entries addressed by a 1-based monotonic
+  index, a **snapshot boundary** (`snapshot_index`/`snapshot_term`) for prefix **compaction**, and
+  a divergent-suffix **truncate** — the per-partition Raft log that *is* the replicated WAL.
+- [x] **Per-partition replica group / log-shipping harness** (`src/group.rs`): an RF-N (default 3)
+  group with leader-based **quorum commit** — [`Commit::Committed`] only once a **majority** acks,
+  otherwise an honest [`Commit::Pending`] (never reported durable); writes must go through the
+  leader (`NotLeader`/`LeaderDown`).
+- [x] **Leader failover** (`src/group.rs` `elect_successor`): models the *outcome* of a Raft
+  election — only the live replica with the most up-to-date log can win (log-up-to-date rule) —
+  without implementing the election algorithm; the committed prefix is never lost.
+- [x] **Snapshot vs incremental catch-up** (`src/group.rs` `catch_up`/`install_snapshot`/
+  `ship_incremental`): a replica whose needed entries were compacted away is caught up by a **full
+  snapshot**, then resumes **incremental** shipping; compaction is rejected beyond the committed
+  index.
+- [x] **Read modes** (`src/read.rs`): `LinearizableLeader` / `LeaderLease` (strongly consistent)
+  and `FollowerRead` with an explicitly **reported lag** (bounded-stale; ADR-006 "never claim
+  freshness you do not have").
+- [x] **Topology-aware placement** (`src/group.rs` `FailureDomain`/`spans_distinct_domains`):
+  replicas carry a failure domain; a single domain cannot take a quorum when they are spread.
+- [x] **Encoded consistency/durability contract** (`src/contract.rs`): `ConsistencyContract`
+  states RF, quorum, tolerated failures, and the explicit non-goals (no cross-partition atomicity,
+  no global consensus group, no leaderless/LWW), tests-asserted rather than merely documented.
+- [x] Tests: **17 unit** (log append/compact/truncate, quorum commit + single-loss durability,
+  below-quorum pending, leader-only writes, failover, snapshot-then-incremental catch-up, follower
+  lag, quorum math, contract text) + **7 integration/property tests** (`tests/quorum.rs`: WS8
+  acceptance 1–5 — survive one replica loss, never commit below quorum, failover preserves the
+  committed prefix, compacted replica catches up by snapshot, partitions never share consensus
+  state, and the Phase-1 contract is bounded).
+- [x] `make check` green.
+
+**Honesty boundary (M8):** this is a **simulator**, not Raft. It does **not** implement
+terms/votes/`RequestVote`, `AppendEntries`-failure semantics, log-conflict resolution, pre-vote, or
+membership change; it does **not** implement distributed transactions (2PC — deferred, ADR-005);
+and it makes **no performance claim** — the quorum-write tax is an Experiment 8 / §12 question.
+The real protocol is to be supplied by an established library; what this crate contributes is the
+validated, documented **contract** that library must satisfy, plus an honest model of the
+data-plane flow (quorum commit, failover outcome, catch-up path, placement spread). Not yet wired
+into `redunt-server`'s request path (that needs M9's control plane + transport).
+
 Then the later milestones:
 
 - [x] `redunt-tx`: WAL + transactions (snapshot isolation) — **M3**
@@ -312,7 +362,9 @@ Then the later milestones:
   (query-backed `QUERY MIMIC` fields implemented, not deferred — see F.4)
 - [x] `redunt-server` (single-node process: wire protocol + shard-per-core runtime) — **M6**
 - [x] `redunt-partition` (virtual partitions, rendezvous placement, epoch-stamped map + fencing, migration simulator) — **M7**
-- [ ] Replication feasibility using an established Raft library — M8
+- [x] `redunt-replica` (per-partition log-shipping harness: quorum commit, failover, catch-up) + encoded consistency/durability contract — **M8** (established-Raft-library integration is the deferred Experiment 8 spike, per `replication.md` §10)
+- [ ] Cluster management: control-plane placement/allocator + rebalancing plan — M9
+- [ ] Operational tooling: config, `tracing`, `metrics`, health, CLI, recovery inspection — M10
 
 ## G. Repository hygiene
 

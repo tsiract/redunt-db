@@ -853,6 +853,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "redunt-replica"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "redunt-partition",
+ "thiserror",
+]
+
+[[package]]
 name = "redunt-server"
 version = "0.0.0"
 dependencies = [

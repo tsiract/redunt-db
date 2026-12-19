@@ -2154,7 +2154,7 @@ Development and repository rules
 * Update `PLAN.md`, `TASKS.md`, and `.checkpoint.md` after **every** milestone.
 * Do **not** begin the next milestone without **explicit acceptance** of the previous one.
 
-Permanent one-pull-request rule
+Permanent one-pull-request rule (superseded for Phase 2 onward — see §21.7)
 
 ReduntDB maintains **exactly one** existing project pull request throughout its entire
 development lifecycle.
@@ -2165,3 +2165,165 @@ development lifecycle.
 * Never force-push or rewrite history.
 * Never merge without explicit authorization.
 * All milestone commits must continue updating the same existing pull request.
+
+⸻
+
+21. Phase 2 — Durable Consensus, Distributed Operations and Database Maturity
+
+> **This section is the Phase 2 roadmap of record.** It supersedes nothing in §20 except the
+> single-pull-request rule, which §21.7 replaces with a phase-based policy. The Phase 2 directive
+> in full (milestone scope, requirements, completion gates) is the specification this section
+> summarizes; §21 is the tracking baseline.
+
+Phase 1 is complete and merged into `main` (PR #4). Phase 2 is the **current phase**. Its purpose
+is **not** to add features: it is the transition from an *implemented* distributed database to a
+database with **durable consensus, deterministic recovery, a controlled storage lifecycle,
+observable cluster operations, and evidence-backed performance**.
+
+The priorities, in order:
+
+1. Durable Raft log, hard state, and snapshot persistence.
+2. Deterministic recovery after process crashes and supported node failures.
+3. Storage lifecycle management, including MVCC version reclamation.
+4. Distributed operational visibility and control.
+5. Sustained distributed reliability and performance validation.
+6. Carefully scoped advanced transactions and data-access capabilities.
+
+Do not prioritize SQL syntax or JOIN support over durability and recovery. Do not claim production
+readiness merely because tests pass.
+
+21.1 Relationship to the Phase 1 workstreams
+
+Phase 1 connected the Phase 0 subsystems and made them distributed (WS1–WS10 →
+`docs/plans/architecture/phase-1-roadmap.md`). Phase 2 **hardens the guarantees** of that result:
+it replaces the in-memory consensus state with durable storage (`P2.1`), reintroduces the deferred
+storage-lifecycle work (`P2.2`), makes the cluster operable (`P2.3`), validates sustained
+distributed behaviour (`P2.4`), and only then evaluates advanced transactions and data-access
+capabilities (`P2.5`, `P2.6`). Both views must remain consistent with
+`docs/plans/architecture/reduntdb-overview.md` and ADR-001…ADR-009.
+
+| Phase 2 milestone | Hardens / extends | Phase 1 result it starts from |
+|-------------------|-------------------|-------------------------------|
+| P2.1 Durable Consensus and Distributed Recovery | durability + recovery of replication | P1.5d Raft path (`redunt-replica/src/consensus.rs`) |
+| P2.2 Storage Lifecycle and Version Reclamation | storage lifecycle | P1.1/P1.2 single-node storage + WAL |
+| P2.3 Distributed Operations and Control Plane | cluster operability | P1.4 ops surface + P1.5c control plane |
+| P2.4 Distributed Resilience and Performance | sustained reliability + measured performance | P1.6 harness + P1.3 benchmarks |
+| P2.5 Advanced Transaction Capabilities | transaction efficiency + isolation | P1.1 commit protocol |
+| P2.6 Data Access and Adaptive Partitioning | query capability + hotspot handling | P1.1 query path + P1.5b routing |
+
+21.2 Status vocabulary (no over-claiming)
+
+The §20.2 vocabulary is extended for Phase 2. Every Phase 2 capability is classified as exactly
+one of: **Implemented** · **Tested** · **Gate-green** · **Accepted** · **Deferred** · **Blocked** ·
+**Not claimed**. A capability may be **implemented** and **tested** yet still **not accepted**;
+`make check` passing is never sufficient for **accepted** (§21.6).
+
+21.3 Known limitations carried into Phase 2
+
+These are the Phase 1 boundaries Phase 2 must address. They are recorded in `TASKS.md` §H and
+`.checkpoint.md` and must not be silently reclassified as complete.
+
+*Durability and consensus.* The Raft log and hard state are **in-memory** (`MemStorage`); the log
+is **not** wired to the durable WAL in the data path; engine-snapshot integration is **not**
+established; power-loss durability is **not** demonstrated; distributed-path performance is
+**not** established.
+
+*Storage lifecycle.* MVCC garbage collection and version reclamation are **deferred**; WAL
+lifecycle management and advanced checkpointing remain **incomplete**; group commit is
+**deferred**.
+
+*Distributed operations.* Cluster-wide operational visibility is **incomplete**; placement
+history, cluster-wide lag reporting, retention, alerting and dashboards are **not implemented**;
+control-plane self-replication is **not implemented**; hotspot detection and live virtual-partition
+splitting are **not implemented**.
+
+*Transactions.* Snapshot isolation is supported; **serializable isolation is deferred**;
+distributed transactions and 2PC are **not implemented**; cross-partition atomic commit is **not
+supported**.
+
+*Reliability and validation.* No long-duration soak test has been **completed**; the network fault
+model does **not** cover all realistic conditions; distributed throughput and latency guarantees
+are **not established**.
+
+21.4 Phase 2 milestones
+
+| # | Name | Primary objective |
+|---|------|-------------------|
+| P2.1 | Durable Consensus and Distributed Recovery | Persist Raft state and prove durable distributed commits |
+| P2.2 | Storage Lifecycle and Version Reclamation | Implement safe MVCC GC, WAL lifecycle, and storage maintenance |
+| P2.3 | Distributed Operations and Control Plane | Make cluster operations observable, recoverable, and manageable |
+| P2.4 | Distributed Resilience and Performance | Validate sustained workloads, network faults, and quorum performance |
+| P2.5 | Advanced Transaction Capabilities | Evaluate and implement group commit and stronger isolation |
+| P2.6 | Data Access and Adaptive Partitioning | Improve query capabilities, hotspot handling, and partition management |
+
+Each milestone is executed **sequentially**; a milestone may not begin before the previous one's
+completion gate is satisfied and **explicitly accepted** (§21.6). Per-milestone scope,
+requirements, and completion gates are as specified by the Phase 2 directive; progress is tracked
+in `TASKS.md` §I and `.checkpoint.md`.
+
+21.5 P2.1 — Durable Consensus and Distributed Recovery
+
+**Objective.** Eliminate the in-memory Raft persistence limitation and establish a durable
+consensus implementation integrated with ReduntDB's actual storage and transaction lifecycle.
+
+**Scope.** A persistence-architecture audit (`crates/redunt-replica/src/consensus.rs`,
+`redunt-storage`, `redunt-tx`, WAL, snapshots, recovery, transport, ownership); a **real
+persistent Raft storage backend** (log entries, hard state, term, vote, commit index, snapshot
+metadata + contents, membership configuration, applied index) that preserves Raft's required
+persistence ordering; an explicit **consensus ↔ application-state ordering** contract (proposal →
+log persistence → quorum replication → commit advancement → state-machine application → database
+transaction application → client acknowledgement); durable **snapshot and compaction
+integration**; real **node restart and rejoin** recovery; a written **durability contract**; and
+**fault-injection validation** at every persistence and application boundary using real child
+processes and real persistent storage.
+
+**Non-goals.** `MemStorage` may remain in isolated tests only. Performance is not claimed here
+(the quorum-write tax is P2.4). No distributed transactions.
+
+**Completion gates.** See the Phase 2 directive P2.1 gate: production Raft storage durable; hard
+state and log entries persist correctly; persistence ordering documented and enforced; client
+acknowledgement follows the durability contract; snapshot creation and installation durable; log
+compaction safe; restart recovers consensus and application state; fault injection covers the
+persistence and application boundaries; no committed-data loss within the supported failure model;
+no split-brain writes within the tested model; existing distributed tests remain green;
+`make check` passes; durability limitations explicitly documented.
+
+21.6 Sequencing and acceptance
+
+Milestones run **P2.1 → P2.2 → P2.3 → P2.4 → P2.5 → P2.6**. Do not execute all milestones in one
+uninterrupted operation. After each milestone: run its completion gate; run `make check`; update
+the documentation (`PLAN.md`, `TASKS.md`, `.checkpoint.md`, relevant ADRs, `docs/runbook.md`,
+reports); commit and push to the Phase 2 pull request; produce a detailed engineering report; and
+**stop and wait for explicit acceptance**. Do not begin the next milestone without acceptance. Do
+not silently expand a milestone's scope; if a blocking architectural problem appears, stop,
+document it, present justified alternatives, recommend one, and wait.
+
+21.7 Permanent project rules (phase-based PR policy)
+
+This replaces the §20.12 "one pull request for the entire lifecycle" rule. The project has moved
+from the original single-PR lifecycle to a **phase-based** PR lifecycle.
+
+* **Every future phase has exactly ONE dedicated project pull request.**
+* All milestones of a phase are implemented, committed, and pushed through that same pull request.
+* Do not create separate PRs for individual milestones, fixes, documentation, tests, or follow-up
+  work belonging to the same phase.
+* Do not create replacement or draft pull requests; do not close and reopen a PR to create
+  another.
+* Do not force-push and do not rewrite existing history.
+* Do not merge an incomplete phase and do not merge without explicit user authorization.
+* The pull request represents the **complete phase**, not an individual milestone, and remains
+  open until every milestone is complete and accepted.
+
+Other permanent rules (§20.12) are unchanged: preserve the modular-monolith architecture, strict
+Rust typing, explicit error handling, no mock/placeholder implementations for core functionality,
+keep `make dev`/`make kill`/`make check` (`make dev` calls `make kill` first; `make kill` terminates
+only ReduntDB-owned processes), never trade correctness for benchmark performance, never
+acknowledge a write before its required durability conditions are met, never report a quorum
+commit that did not happen, never silently discard committed data, and never weaken a consistency
+guarantee without explicit documentation and approval.
+
+**Phase 2 pull request status.** This environment can `git push` branches over SSH but has **no
+GitHub API access** (`gh`/`hub`/`glab` absent, no token), so the agent cannot open the PR itself.
+The Phase 2 branch is `phase2/durable-consensus`; the PR must be opened by the user against it. If
+the branch cannot be created or updated, stop and report the limitation — never pretend a PR was
+created or updated.

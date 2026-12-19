@@ -8,7 +8,13 @@ description = "ReduntDB replication (WS8/M8 + P1.5d): a per-partition log-shippi
 
 [dependencies]
 redunt-partition = { path = "../redunt-partition" }
+# The shared LEB128 codec primitives (`codec`) the durable store's frame format
+# reuses rather than re-implementing (P2.1.2; `phase-2-raft-persistence.md` §5).
+redunt-core = { path = "../redunt-core" }
 thiserror = { workspace = true }
+# The checksum primitive for the durable store's frames and state file. Already a
+# workspace dependency (used by the record codec and the database WAL).
+crc32fast = { workspace = true }
 # The established consensus library that provides the real Raft protocol
 # (P1.5d). Never a bespoke implementation (replication.md §10).
 raft = { workspace = true }
@@ -18,3 +24,5 @@ protobuf = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+# Real temporary directories for the durable-store recovery tests (P2.1.2–P2.1.7).
+tempfile = { workspace = true }

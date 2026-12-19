@@ -1262,11 +1262,14 @@ dependencies = [
 name = "redunt-replica"
 version = "0.0.0"
 dependencies = [
+ "crc32fast",
  "proptest",
  "protobuf",
  "raft",
+ "redunt-core",
  "redunt-partition",
  "slog",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

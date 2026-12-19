@@ -50,6 +50,7 @@ pub mod contract;
 pub mod error;
 pub mod group;
 pub mod log;
+pub mod raft_store;
 pub mod read;
 
 pub use consensus::RaftGroup;
@@ -60,4 +61,5 @@ pub use contract::{
 pub use error::{Error, Result};
 pub use group::{CatchUp, Commit, FailureDomain, ReplicaGroup};
 pub use log::{LogEntry, ReplicatedLog};
+pub use raft_store::{MutableStorage, RaftStore, RecoveryReport};
 pub use read::{FollowerRead, ReadMode};

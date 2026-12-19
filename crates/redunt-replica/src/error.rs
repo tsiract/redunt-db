@@ -57,6 +57,46 @@ pub enum Error {
     /// The underlying consensus library (`etcd-io/raft`) reported an error.
     #[error("raft: {0}")]
     Consensus(#[from] raft::Error),
+
+    /// A durable-store I/O operation failed.
+    #[error("raft store io: {0}")]
+    StoreIo(#[source] std::io::Error),
+
+    /// A durable-store file declared a magic/version this build does not know.
+    #[error("raft {file} has an unsupported format (magic/version {version})")]
+    StoreFormat { file: &'static str, version: u64 },
+
+    /// A durable-store file failed its integrity check (bad CRC or a shape the
+    /// reader cannot trust). Never silently ignored — a corrupt store is fatal
+    /// for that replica.
+    #[error("raft {file} is corrupt: {reason}")]
+    StoreCorrupt { file: &'static str, reason: String },
+
+    /// The Raft log has a mid-log hole (a corrupt frame with valid frames after
+    /// it). Distinct from a torn tail, which is *recovered* by truncation.
+    #[error("raft log corrupt at offset {offset}: {reason}")]
+    LogCorrupt { offset: u64, reason: String },
+
+    /// An append tried to overwrite entries that have already been compacted.
+    #[error("raft append at index {index} is below the compacted boundary {first_index}")]
+    AppendCompacted { index: u64, first_index: u64 },
+
+    /// An append would leave a gap in the log.
+    #[error("raft append at index {index} follows a gap after index {last_index}")]
+    AppendGap { index: u64, last_index: u64 },
+
+    /// Compaction was requested beyond what the store retains.
+    #[error("cannot compact raft log to {index}: last retained index is {last_index}")]
+    CompactBeyondLog { index: u64, last_index: u64 },
+
+    /// A persistence step failed while draining a replica's `Ready`. The `Ready`
+    /// was **not** advanced, so no durability is claimed for it.
+    #[error("persisting raft state for partition {vp} failed: {source}")]
+    Persist {
+        vp: VpId,
+        #[source]
+        source: Box<Error>,
+    },
 }
 
 /// Convenience alias for replication results.

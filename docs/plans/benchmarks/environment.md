@@ -216,7 +216,60 @@ is identical to §2/§3** (same reported model, caches, OS, kernel, `rustc`/`car
 | Raw output | `docs/plans/benchmarks/raw/transactions-m3-2026-12-17.txt` |
 | Recovery harness | `crates/redunt-tx/tests/recovery.rs` — real child processes (`SIGABRT` via `REDUNT_FAULT_POINT`) |
 
-## 5. State of the current host
+## 5. Run environment record — `env-phase1-2026-12-17-a` (P1.3 benchmark validation)
+
+**ENV-ID: `env-phase1-2026-12-17-a`** (frozen; used by `results.md` §3.3, §7–§11). This is the run
+that produced the Phase 1 benchmark-validation pass: the projection, query-backed-field,
+concurrency, partitioning, and record-format-reference percentile passes (five `harness = false`
+benches in `redunt-bench`).
+
+The sandbox is on the **same guest** as the M3 run (`env-phase0-2026-12-17-b`, §4) —
+`all-in-one-16-vci-djj8j`. A new `ENV-ID` is assigned because the measured dependency set and
+benchmark wires changed (the `redunt-projection`/`redunt-query`/`redunt-partition` crates are now
+exercised). Every CPU/cache/OS/kernel/toolchain field not listed here is identical to §2/§4.
+
+| Field | Value | How captured |
+|-------|-------|--------------|
+| ENV-ID | `env-phase1-2026-12-17-a` | assigned |
+| Date recorded | 2026-12-17 (local, Asia/Shanghai) | run date |
+| Hostname / identifier | `all-in-one-16-vci-djj8j` | `hostname` |
+| Cloud / bare-metal | Virtualized guest (QEMU/KVM) on a shared platform | `uname -a`, bench `env_meta()` |
+| CPU model | Intel(R) Xeon(R) Platinum 8457C (BIOS `pc-q35-5.2` @ 2.0 GHz) | `lscpu`, bench `env_meta()` |
+| Logical threads / cores / sockets | 2 (`nproc` = 2) / 1 core per socket / 1 socket; SMT on (2 threads/core) | `lscpu`, `nproc` |
+| Total RAM | 3.8 GiB (≈919 MiB free, ≈3.0 GiB available at capture) | `free -h` |
+| Disk | `vda` virtio, ext4 at `/workspace`; 40 GiB total, **≈2.1 GiB free (95% used)** | `df -h /workspace` |
+| Kernel | 5.15.120.byteatom-ck.16 (SMP, 2026-06-25) | `uname -a` |
+| OS | Ubuntu 24.04.5 LTS (Noble Numbat) | `/etc/os-release` |
+| Rust toolchain | `rustc` 1.92.0 (ded5c06cf 2025-12-08), `cargo` 1.92.0 (344c4567c 2025-10-21), edition 2021, `x86_64-unknown-linux-gnu` | `rustc --version --verbose`, `cargo --version` |
+
+### 5.1 Dependencies added since §4
+
+| Field | Value | How captured |
+|-------|-------|--------------|
+| `redunt-projection`, `redunt-query`, `redunt-partition` | workspace crates (version `0.0.0`), now wired into `redunt-bench` | `Cargo.lock` |
+| `serde_json` | 1.0.157 (already present; now also used by the REC-6 JSON reference) | `Cargo.lock` |
+| External comparator/engine deps | unchanged from §3.1 (`redb` 2.6.4, `fjall` 2.11.2, `rusqlite` 0.32.1) | `Cargo.lock` |
+
+### 5.2 Benchmark configuration for the P1.3 runs
+
+| Field | Value |
+|-------|-------|
+| Benches | `crates/redunt-bench/benches/{projections,query_mimic,scaling,partitioning,record_format}.rs` (`harness = false`, percentile pass) |
+| Commands | `cargo bench -p redunt-bench --bench <name>` (one command per bench) |
+| Tier gate | **reduced** tier by default (`REDUNT_BENCH_TIER=full` **or** `REDUNT_BENCH_FULL=1` selects the heavy tier). Only the reduced tier was run here; the heavy tier sizes are recorded in each harness via `redunt_bench::tiers::pick` and are **not** claimed as measured (see `results.md` §7–§11 N/A notes and §12.2) |
+| Dataset generator | `redunt_bench::gen_records` (SplitMix64, fixed seed `0x5eed_0006`); sizes via `tiers::pick` |
+| Engine under test | `MemoryStore` for the projection/query/scaling benches (isolates ReduntDB's own cost, **not** a durable engine); the partitioning simulator does no IO; record-format has no engine |
+| Percentiles | nearest-rank over raw per-operation samples (`redunt_bench::stats`) |
+| Raw output | `docs/plans/benchmarks/raw/{projections,query-mimic,scaling,partitioning,record-format}-p1.3-2026-12-17.txt` |
+| Base commit | `aa01831` (P1.2) + the P1.3 working tree |
+
+> **Reduced vs heavy tier.** The default (`reduced`) sizes are small so an ordinary `cargo bench`
+> stays fast on this 2-vCPU guest; the `heavy` sizes (100k/1M-scale) are opt-in through the tier
+> gate but were **not** run here — the host cannot hold the 1M/10M tiers (`results.md` §5, §12).
+> Every result cell in `results.md` §7–§11 is therefore labeled `reduced`, and the 1M/10M template
+> rows are marked **N/A (not run)** rather than estimated.
+
+## 6. State of the current host
 
 - The host is **characterized** as of `env-phase0-2026-12-17-a` (see §3); the earlier
   `env-phase0-2026-12-16-a` record (§2) remains frozen for the M1/M2 runs, and the M3 run is
@@ -225,10 +278,11 @@ is identical to §2/§3** (same reported model, caches, OS, kernel, `rustc`/`car
   substrates (RocksDB) and 10M-row datasets are **not feasible** here and are documented as
   out-of-scope limitations rather than silently skipped (see `results.md` §4, §11).
 - The measured runs are recorded in `results.md` §3 (M1/M2, `env-phase0-2026-12-16-a`),
-  §4–§5 (Phase 0.2, `env-phase0-2026-12-17-a`), and §6 (M3 transactions/WAL,
-  `env-phase0-2026-12-17-b`).
+  §4–§5 (Phase 0.2, `env-phase0-2026-12-17-a`), §6 (M3 transactions/WAL,
+  `env-phase0-2026-12-17-b`), and §3.3 + §7–§11 (P1.3 benchmark validation,
+  `env-phase1-2026-12-17-a`).
 
-## 6. Minimizing noise (guidance)
+## 7. Minimizing noise (guidance)
 
 Benchmark quality depends on the host being in a stable, known state:
 

@@ -98,12 +98,14 @@
 
 pub mod error;
 pub mod fault;
+pub mod index;
 pub mod manager;
 pub mod tx;
 pub mod wal;
 
 pub use error::{Result, TxError};
 pub use fault::FaultPoint;
+pub use index::IndexConfig;
 pub use manager::{RecoveryReport, TransactionManager};
 pub use tx::{CommitOutcome, Transaction};
 pub use wal::{

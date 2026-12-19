@@ -47,15 +47,30 @@ pub enum IndexKind {
 ///
 /// Reads are intentionally *not* on this trait: a hash probe and an ordered scan
 /// return different shapes, so each kind keeps its own typed read functions.
+///
+/// [`entry`](Index::entry) is the **single source** of an index's physical entry
+/// layout. [`put`](Index::put)/[`delete`](Index::delete) are provided in terms of
+/// it, and a commit-time caller that writes the entry into the transaction's
+/// write-ahead log (rather than straight into a [`WriteBatch`]) can use `entry`
+/// to obtain the exact `(entry_key, value)` bytes — so the on-disk layout is
+/// defined once and cannot drift between the WAL and the substrate.
 pub trait Index {
     /// The stable numeric id of this index (namespaces its entries).
     fn id(&self) -> u64;
     /// The kind discriminator.
     fn kind(&self) -> IndexKind;
+    /// The physical `(entry_key, value)` this index stores for `(key, rec)`.
+    fn entry(&self, key: &[u8], rec: &RecordId) -> (Vec<u8>, Vec<u8>);
     /// Queue the index entry for `(key, rec)` into `batch`.
-    fn put(&self, batch: &mut WriteBatch, key: &[u8], rec: &RecordId);
+    fn put(&self, batch: &mut WriteBatch, key: &[u8], rec: &RecordId) {
+        let (entry_key, value) = self.entry(key, rec);
+        batch.put(entry_key, value);
+    }
     /// Queue deletion of the index entry for `(key, rec)` into `batch`.
-    fn delete(&self, batch: &mut WriteBatch, key: &[u8], rec: &RecordId);
+    fn delete(&self, batch: &mut WriteBatch, key: &[u8], rec: &RecordId) {
+        let (entry_key, _value) = self.entry(key, rec);
+        batch.delete(entry_key);
+    }
 }
 
 /// An ordered index (ADR-004): the primary id index, single-field range index,
@@ -136,12 +151,8 @@ impl Index for OrderedIndex {
         IndexKind::Ordered
     }
 
-    fn put(&self, batch: &mut WriteBatch, key: &[u8], rec: &RecordId) {
-        batch.put(self.entry_key(key, rec), Vec::new());
-    }
-
-    fn delete(&self, batch: &mut WriteBatch, key: &[u8], rec: &RecordId) {
-        batch.delete(self.entry_key(key, rec));
+    fn entry(&self, key: &[u8], rec: &RecordId) -> (Vec<u8>, Vec<u8>) {
+        (self.entry_key(key, rec), Vec::new())
     }
 }
 
@@ -186,12 +197,8 @@ impl Index for HashIndex {
         IndexKind::Hash
     }
 
-    fn put(&self, batch: &mut WriteBatch, key: &[u8], rec: &RecordId) {
-        batch.put(self.entry_key(key, rec), key.to_vec());
-    }
-
-    fn delete(&self, batch: &mut WriteBatch, key: &[u8], rec: &RecordId) {
-        batch.delete(self.entry_key(key, rec));
+    fn entry(&self, key: &[u8], rec: &RecordId) -> (Vec<u8>, Vec<u8>) {
+        (self.entry_key(key, rec), key.to_vec())
     }
 }
 

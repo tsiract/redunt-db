@@ -1,0 +1,24 @@
+[1m[92m    Finished[0m `bench` profile [optimized] target(s) in 0.05s
+[1m[92m     Running[0m benches/query_mimic.rs (target/release/deps/query_mimic-287a768c0108de48)
+
+================================================================
+ query kernel / QUERY MIMIC — percentile pass (Exp.5)
+================================================================
+env-id            : (see environment.md; Exp.5 run)
+commit            : see commit hash of this run
+tier              : reduced (REDUNT_BENCH_TIER=full / REDUNT_BENCH_FULL=1 enables heavy)
+host              : host=all-in-one-16-vci-djj8j; os="Ubuntu 24.04.5 LTS"; cpu="Intel(R) Xeon(R) Platinum 8457C"; logical_cores=2; arch=x86_64
+memory (VmRSS)    : start 1176 KiB -> end 4904 KiB (delta 3728 KiB)
+
+workload               engine         n     p50_us     p90_us     p95_us     p99_us    throughput unit       notes
+------------------------------------------------------------------------------------------------------------------------------------------------------
+load_children          memory      8000          -          -          -          -        866956 rows/s     load 200 parents x 40 interleaved children and maintain the parent-column index (setup, two commits per child)
+first_page             memory       200       8.36       9.66      10.52      16.23        113264 pages/s    resolve the first 10-row page of one parent's children through the QUERY MIMIC field (ordered-equality seek)
+next_page              memory       200      13.59      22.47      23.09      24.47         63697 pages/s    resolve the page after a returned keyset cursor (the cursor carries the snapshot pin)
+random_page            memory       200      16.91      21.08      21.39      28.48         58060 pages/s    resolve the page at a random depth (walked untimed over a 4-page fan-out, then timed)
+mimic_indexed          memory       100      10.18      10.73      11.66      20.20         96110 pages/s    ordered-equality seek on the child parent-column index (planner picks OrderedEquality)
+mimic_unindexed        memory       100     789.72     804.92     820.73     835.55          1312 pages/s    same resolve with no index declared: full scan + residual filter (documented degradation)
+------------------------------------------------------------------------------------------------------------------------------------------------------
+notes: 'memory' isolates ReduntDB's own cost (query kernel + index seek) and is NOT a durable engine.
+notes: percentiles are nearest-rank over raw per-operation samples (redunt_bench::stats).
+

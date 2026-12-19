@@ -7,6 +7,7 @@ license.workspace = true
 description = "ReduntDB operational tooling (WS10/M10): a dependency-light metrics registry with Prometheus text exposition, a health/readiness model, a real CRC-checked backup/restore container over the data directory, and operator inspection renderers for partition placement and projection lag."
 
 [dependencies]
+redunt-core = { path = "../redunt-core" }
 redunt-partition = { path = "../redunt-partition" }
 redunt-projection = { path = "../redunt-projection" }
 crc32fast = { workspace = true }
@@ -14,3 +15,9 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+[features]
+default = []
+# Forwards the shared crash-injection feature (`PLAN.md` §20.6) so a backup can be
+# interrupted mid-archive by the fault-injection harness. OFF by default.
+fault-inject = ["redunt-core/fault-inject"]

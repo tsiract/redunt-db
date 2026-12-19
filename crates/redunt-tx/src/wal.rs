@@ -124,6 +124,16 @@ pub struct ReplayOutcome {
     pub last_valid_end: u64,
     /// The format version read from the header.
     pub format_version: u16,
+    /// Log offset just past the last `Checkpoint` frame — the LSN redo replay
+    /// begins at (`recovery.md` §8 `recovery.checkpoint_lsn`). It is
+    /// [`WAL_HEADER_LEN`] when the log carries no checkpoint frame (never
+    /// compacted), so redo begins at the log start. This is the **byte offset**
+    /// where replay starts, not the checkpoint's commit-timestamp horizon.
+    pub checkpoint_lsn: u64,
+    /// Intact redo frames at or after [`ReplayOutcome::checkpoint_lsn`]
+    /// (`recovery.md` §8 `recovery.frames_replayed`). Frames at or before a
+    /// checkpoint are already durable in the substrate and are not counted.
+    pub frames_replayed: u64,
 }
 
 impl ReplayOutcome {
@@ -134,7 +144,16 @@ impl ReplayOutcome {
             truncated_bytes: 0,
             last_valid_end: WAL_HEADER_LEN as u64,
             format_version: version,
+            checkpoint_lsn: WAL_HEADER_LEN as u64,
+            frames_replayed: 0,
         }
+    }
+
+    /// Bytes of WAL replayed from the last checkpoint
+    /// (`recovery.md` §8 `recovery.wal_bytes_replayed`): the intact span from
+    /// [`ReplayOutcome::checkpoint_lsn`] to the last intact frame boundary.
+    pub fn wal_bytes_replayed(&self) -> u64 {
+        self.last_valid_end.saturating_sub(self.checkpoint_lsn)
     }
 }
 
@@ -263,6 +282,8 @@ pub fn parse_log(bytes: &[u8]) -> Result<ReplayOutcome> {
             truncated_bytes: bytes.len() as u64,
             last_valid_end: 0,
             format_version: WAL_FORMAT_VERSION,
+            checkpoint_lsn: WAL_HEADER_LEN as u64,
+            frames_replayed: 0,
         });
     }
     if &bytes[..8] != WAL_MAGIC {
@@ -278,6 +299,8 @@ pub fn parse_log(bytes: &[u8]) -> Result<ReplayOutcome> {
         truncated_bytes: 0,
         last_valid_end: WAL_HEADER_LEN as u64,
         format_version: version,
+        checkpoint_lsn: WAL_HEADER_LEN as u64,
+        frames_replayed: 0,
     };
     let mut pos = WAL_HEADER_LEN;
     while pos < bytes.len() {
@@ -321,6 +344,16 @@ pub fn parse_log(bytes: &[u8]) -> Result<ReplayOutcome> {
             break;
         }
         let record = decode_payload(payload)?;
+        match &record {
+            WalRecord::Checkpoint { .. } => {
+                // Everything at or before this frame is durable in the substrate
+                // (it was compacted), so redo begins after it and the frames
+                // before it are not counted as replayed.
+                outcome.checkpoint_lsn = (payload_start + len) as u64;
+                outcome.frames_replayed = 0;
+            }
+            _ => outcome.frames_replayed += 1,
+        }
         outcome.records.push(record);
         pos = payload_start + len;
         outcome.last_valid_end = pos as u64;
@@ -579,6 +612,55 @@ mod tests {
         let outcome = parse_log(&bytes).unwrap();
         assert_eq!(outcome.records.len(), 4);
         assert!(outcome.truncated_bytes > 0);
+    }
+
+    #[test]
+    fn replay_metrics_reflect_last_checkpoint() {
+        // No checkpoint frame: replay starts at the header and every frame counts.
+        let records = vec![
+            WalRecord::Begin { tx_id: 1 },
+            WalRecord::Put {
+                tx_id: 1,
+                key: vec![1],
+                value: vec![2],
+            },
+            WalRecord::Commit {
+                tx_id: 1,
+                commit_ts: 9,
+            },
+        ];
+        let bytes = log_of(&records);
+        let outcome = parse_log(&bytes).unwrap();
+        assert_eq!(outcome.checkpoint_lsn, WAL_HEADER_LEN as u64);
+        assert_eq!(outcome.frames_replayed, 3);
+        assert_eq!(
+            outcome.wal_bytes_replayed(),
+            bytes.len() as u64 - WAL_HEADER_LEN as u64
+        );
+
+        // A rotated log is a header plus one `Checkpoint` frame: redo is empty and
+        // the checkpoint LSN sits just past that frame.
+        let mut rotated = encode_header().to_vec();
+        let checkpoint = encode_frame(&WalRecord::Checkpoint { base_ts: 41 });
+        rotated.extend_from_slice(&checkpoint);
+        let outcome = parse_log(&rotated).unwrap();
+        assert_eq!(outcome.frames_replayed, 0);
+        assert_eq!(outcome.checkpoint_lsn as usize, rotated.len());
+        assert_eq!(outcome.wal_bytes_replayed(), 0);
+
+        // A checkpoint followed by new frames: only the frames after it are replayed.
+        let mut with_tail = rotated.clone();
+        with_tail.extend_from_slice(&encode_frame(&WalRecord::Begin { tx_id: 2 }));
+        let outcome = parse_log(&with_tail).unwrap();
+        assert_eq!(outcome.frames_replayed, 1);
+        assert_eq!(
+            outcome.checkpoint_lsn as usize,
+            WAL_HEADER_LEN + checkpoint.len()
+        );
+        assert_eq!(
+            outcome.wal_bytes_replayed(),
+            with_tail.len() as u64 - (WAL_HEADER_LEN + checkpoint.len()) as u64
+        );
     }
 
     #[test]

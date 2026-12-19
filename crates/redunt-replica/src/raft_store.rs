@@ -371,10 +371,16 @@ impl Inner {
     }
 
     fn term_at(&self, idx: u64) -> Result<u64> {
-        if let Some(snap) = self.snapshot.as_ref() {
-            if idx == snap.get_metadata().index {
-                return Ok(snap.get_metadata().term);
-            }
+        // A store with no snapshot has its base at index 0 with term 0. The
+        // library asks a fresh node for `term(0)` (`RaftLog::last_term`), so that
+        // must answer 0 rather than `Compacted`.
+        let snap_index = self.snapshot_base_index();
+        if idx == snap_index {
+            return Ok(self
+                .snapshot
+                .as_ref()
+                .map(|s| s.get_metadata().term)
+                .unwrap_or(0));
         }
         let first = self.first_index();
         if idx < first {

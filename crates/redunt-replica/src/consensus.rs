@@ -9,7 +9,7 @@
 //! messages, apply committed entries) and *observes* the result.
 //!
 //! [`RaftGroup`] owns one partition's group — a set of replicas, each a
-//! `raft::RawNode<MemStorage>` — and drives them **synchronously and
+//! `raft::RawNode<S>` — and drives them **synchronously and
 //! deterministically**: there is no async runtime and no wall-clock timing on the
 //! path (ADR-008). Messages are routed in-process, so a scenario replays
 //! identically every run.
@@ -29,16 +29,52 @@
 //! * **membership change** — [`RaftGroup::add_node`] / [`RaftGroup::remove_node`]
 //!   propose and apply a configuration change.
 //!
+//! ## Storage backends (P2.1.3)
+//!
+//! The group is generic over [`MutableStorage`]. Two backends exist:
+//!
+//! * [`MemStorage`] — the in-memory feasibility path, used by
+//!   [`RaftGroup::bootstrap`] and the isolated tests;
+//! * [`RaftStore`] — the **durable** backend, used by
+//!   [`RaftGroup::bootstrap_durable`].
+//!
+//! ## The consensus ↔ application-state ordering contract
+//!
+//! The order the driver enforces, end to end (`phase-2-raft-persistence.md` §4):
+//!
+//! ```text
+//! propose
+//!   → entry appended to the leader's durable log     (fsync before anything depends on it)
+//!   → entry replicated; a quorum has it durable      (the library sends AppendEntries only
+//!                                                     after the leader fsynced; each follower
+//!                                                     fsyncs before its ack)
+//!   → commit index advances                          (only then is the entry committed)
+//!   → state machine applies the entry                (idempotent — keyed by log index)
+//!   → database transaction applies                   (later integration; same rule)
+//!   → client acknowledgement                         (only after a durable quorum)
+//! ```
+//!
+//! Every persistence call in the `Ready`-draining path is `?`-propagated: a
+//! failed append or state write **aborts the `Ready`** instead of advancing past
+//! it, so the driver can never report a commit it did not durably record. The
+//! Phase 1 `let _ = …` swallows and the `mut_hard_state()` escape hatch are gone.
+//! Application is idempotent because the applied state machine is keyed by log
+//! index, and Raft's Log Matching property guarantees a given index+term always
+//! carries the same bytes; replaying `(applied, commit]` after a crash is
+//! therefore safe.
+//!
 //! ## Scope boundary
 //!
-//! `MemStorage` is an in-memory `Storage`: it holds the Raft *log* and hard
-//! state, not the replicated state machine's data. This module keeps the applied
-//! commands in memory too. Wiring the log to the durable WAL and snapshotting the
-//! real engine is the cluster/server integration, not this feasibility module.
-//! There are still **no distributed transactions** (ADR-005), and the colocated
-//! single-partition write path is untouched (it remains the fast path).
+//! The durable [`RaftStore`] holds the Raft *log*, hard state, and snapshots; the
+//! applied state machine here is still the feasibility module's command map, not
+//! `RedbStore`/the `RecordStore` (substituting the real engine is a later,
+//! mechanical change *provided* the ordering contract above is respected). The
+//! Raft path is **not yet on the server request path**. There are still **no
+//! distributed transactions** (ADR-005), and the colocated single-partition write
+//! path is untouched (it remains the fast path).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use protobuf::Message as PbMessage;
 use raft::prelude::*;
@@ -50,12 +86,13 @@ use redunt_partition::{NodeId, VpId};
 
 use crate::error::{Error, Result};
 use crate::group::{Commit, FailureDomain};
+use crate::raft_store::{MutableStorage, RaftStore};
 use crate::read::FollowerRead;
 
 /// One replica of a partition's Raft group: the library's state machine plus the
 /// placement metadata the group tracks for it.
-struct Replica {
-    raw: RawNode<MemStorage>,
+struct Replica<S: MutableStorage> {
+    raw: RawNode<S>,
     domain: FailureDomain,
 }
 
@@ -69,30 +106,37 @@ struct Applied {
 }
 
 /// A single partition's **real** Raft group (per-partition consensus), driven by
-/// the `etcd-io/raft` state machine.
+/// the `etcd-io/raft` state machine over a [`MutableStorage`] backend.
 ///
 /// The group is fully synchronous: [`RaftGroup::propose`] appends, replicates,
 /// commits, and applies before returning. Replicas can be failed
 /// ([`RaftGroup::fail`]) and a successor elected ([`RaftGroup::campaign`]) to
 /// model failover.
-pub struct RaftGroup {
+///
+/// The `S` parameter defaults to [`MemStorage`], so `RaftGroup` in type position
+/// means `RaftGroup<MemStorage>` (the in-memory path).
+pub struct RaftGroup<S: MutableStorage = MemStorage> {
     vp: VpId,
     logger: Logger,
-    nodes: BTreeMap<u64, Replica>,
+    /// The durable root when the backend is on disk, or `None` for the
+    /// in-memory backend. Used to create a rejoining member's store
+    /// ([`RaftGroup::add_node`]).
+    root: Option<PathBuf>,
+    nodes: BTreeMap<u64, Replica<S>>,
     failed: BTreeSet<u64>,
     /// The applied state machine: log index -> committed command bytes. Shared
     /// across replicas because they apply the same committed sequence.
     applied: BTreeMap<u64, Vec<u8>>,
 }
 
-impl RaftGroup {
-    /// Form a group for `vp` from `(node, failure domain)` members and elect a
-    /// leader.
+impl<S: MutableStorage> RaftGroup<S> {
+    /// Form a group for `vp` from `(node, failure domain)` members over backend
+    /// `S` and elect a leader.
     ///
     /// Every member is initialized with the same voter set, so the group forms
     /// without a bootstrap snapshot. Node ids must be non-zero (the Raft protocol
     /// reserves `0`) and distinct; the lowest id campaigns first, deterministically.
-    pub fn bootstrap(vp: VpId, members: &[(NodeId, FailureDomain)]) -> Result<Self> {
+    fn form(vp: VpId, members: &[(NodeId, FailureDomain)], root: Option<PathBuf>) -> Result<Self> {
         if members.is_empty() {
             return Err(Error::ZeroReplicationFactor);
         }
@@ -107,12 +151,17 @@ impl RaftGroup {
         }
 
         let voters: Vec<u64> = members.iter().map(|(n, _)| n.get()).collect();
-        let learner_ids: Vec<u64> = Vec::new();
+        let learners: Vec<u64> = Vec::new();
+        let conf = ConfState {
+            voters,
+            learners,
+            ..Default::default()
+        };
         let logger = Logger::root(Discard, o!());
 
         let mut nodes = BTreeMap::new();
         for (node, domain) in members {
-            let storage = MemStorage::new_with_conf_state((voters.clone(), learner_ids.clone()));
+            let storage = S::new_member(root.as_deref(), vp, node.get(), &conf)?;
             let raw = RawNode::new(&Self::config(node.get()), storage, &logger)
                 .map_err(Error::Consensus)?;
             nodes.insert(
@@ -127,6 +176,7 @@ impl RaftGroup {
         let mut group = Self {
             vp,
             logger,
+            root,
             nodes,
             failed: BTreeSet::new(),
             applied: BTreeMap::new(),
@@ -222,8 +272,9 @@ impl RaftGroup {
 
     /// Propose a command, asserting `node` is the leader.
     ///
-    /// Returns [`Commit::Committed`] only once a quorum acknowledged the entry;
-    /// with no quorum it is honestly [`Commit::Pending`] (not durable).
+    /// Returns [`Commit::Committed`] only once a quorum **durably** acknowledged
+    /// the entry; with no quorum, or if persistence fails, it is not reported
+    /// committed (the persistence error propagates).
     pub fn propose_on(&mut self, node: NodeId, command: impl Into<Vec<u8>>) -> Result<Commit> {
         let leader = self.leader().ok_or(Error::NoLeader { vp: self.vp })?;
         if node != leader {
@@ -248,8 +299,11 @@ impl RaftGroup {
                 replica.raw.raft.raft_log.last_index(),
             )
         };
-        self.pump();
+        self.pump()?;
         let acks = self.replicas_holding(index);
+        // The commit index only advances once a majority has the entry *durably*
+        // (each replica fsyncs before it acknowledges, and the driver aborts the
+        // `Ready` on any persistence failure), so this is a durable quorum.
         if self.commit_index() >= index {
             Ok(Commit::Committed { index, term, acks })
         } else {
@@ -292,7 +346,10 @@ impl RaftGroup {
             let applied = replica.raw.raft.raft_log.applied();
             let target = upto.min(applied);
             if target > 0 {
-                let _ = replica.raw.store().wl().compact(target);
+                // The snapshot payload is the feasibility module's applied state;
+                // a real engine snapshot is P2.1.4. `compact_log` persists the
+                // snapshot watermark and drops the prefix durably.
+                replica.raw.store().compact_log(target, Vec::new())?;
             }
         }
         Ok(upto)
@@ -311,7 +368,14 @@ impl RaftGroup {
         if self.nodes.contains_key(&node.get()) {
             return Err(Error::DuplicateNode { node });
         }
-        let storage = MemStorage::new();
+        // A new member starts uninitialized (empty `ConfState`): it learns the
+        // membership from the leader rather than from configuration.
+        let storage = S::new_member(
+            self.root.as_deref(),
+            self.vp,
+            node.get(),
+            &ConfState::default(),
+        )?;
         let raw = RawNode::new(&Self::config(node.get()), storage, &self.logger)
             .map_err(Error::Consensus)?;
         self.nodes.insert(node.get(), Replica { raw, domain });
@@ -356,7 +420,7 @@ impl RaftGroup {
     /// Advance the logical clock `times` ticks across the live replicas,
     /// settling after each tick. This is how election and heartbeat timeouts
     /// fire without wall-clock time.
-    pub fn tick(&mut self, times: usize) {
+    pub fn tick(&mut self, times: usize) -> Result<()> {
         let ids: Vec<u64> = self.nodes.keys().copied().collect();
         for _ in 0..times {
             for id in &ids {
@@ -367,8 +431,9 @@ impl RaftGroup {
                     replica.raw.tick();
                 }
             }
-            self.pump();
+            self.pump()?;
         }
+        Ok(())
     }
 
     // --- internals ---------------------------------------------------------
@@ -385,8 +450,7 @@ impl RaftGroup {
             node: NodeId::new(id),
         })?;
         replica.raw.campaign().map_err(Error::Consensus)?;
-        self.pump();
-        Ok(())
+        self.pump()
     }
 
     /// Propose a single-member configuration change on the leader and settle.
@@ -407,7 +471,7 @@ impl RaftGroup {
                 .propose_conf_change(Vec::new(), cc)
                 .map_err(Error::Consensus)?;
         }
-        self.pump();
+        self.pump()?;
         self.conf_state(leader.get())
     }
 
@@ -436,18 +500,19 @@ impl RaftGroup {
     /// Identical to how a real cluster commits: the leader learns a quorum has
     /// acknowledged an entry, and the followers learn the commit index on the next
     /// heartbeat.
-    fn pump(&mut self) {
-        self.drain();
+    fn pump(&mut self) -> Result<()> {
+        self.drain()?;
         if let Some(leader) = self.leader() {
             if let Some(replica) = self.nodes.get_mut(&leader.get()) {
                 replica.raw.ping();
             }
-            self.drain();
+            self.drain()?;
         }
+        Ok(())
     }
 
     /// Process readies and route messages until no replica has outstanding work.
-    fn drain(&mut self) {
+    fn drain(&mut self) -> Result<()> {
         loop {
             let mut outbox: Vec<Message> = Vec::new();
             let ids: Vec<u64> = self.nodes.keys().copied().collect();
@@ -455,7 +520,7 @@ impl RaftGroup {
                 if self.failed.contains(&id) {
                     continue;
                 }
-                self.process_ready(id, &mut outbox);
+                self.process_ready(id, &mut outbox)?;
             }
             if outbox.is_empty() {
                 break;
@@ -464,6 +529,7 @@ impl RaftGroup {
                 self.deliver(msg);
             }
         }
+        Ok(())
     }
 
     fn deliver(&mut self, msg: Message) {
@@ -480,63 +546,75 @@ impl RaftGroup {
 
     /// Drain one replica's `Ready` stream: send messages, apply a snapshot, apply
     /// committed entries, persist the log and hard state, then advance.
-    fn process_ready(&mut self, id: u64, outbox: &mut Vec<Message>) {
-        let mut replica = match self.nodes.remove(&id) {
-            Some(replica) => replica,
-            None => return,
-        };
-        let store = replica.raw.store().clone();
+    ///
+    /// Every persistence call is `?`-propagated. A failure aborts the `Ready`
+    /// (the library re-delivers it on the next `ready()`), so the driver never
+    /// advances past — or acknowledges — data it did not durably record. The
+    /// re-delivered committed entries are re-applied, which is safe because
+    /// application is idempotent (`applied` is keyed by log index).
+    fn process_ready(&mut self, id: u64, outbox: &mut Vec<Message>) -> Result<()> {
         let mut applied: Vec<Applied> = Vec::new();
+        {
+            let replica = match self.nodes.get_mut(&id) {
+                Some(replica) => replica,
+                None => return Ok(()),
+            };
+            let store = replica.raw.store().clone();
 
-        while replica.raw.has_ready() {
-            let mut ready = replica.raw.ready();
-            outbox.extend(ready.take_messages());
+            while replica.raw.has_ready() {
+                let mut ready = replica.raw.ready();
+                outbox.extend(ready.take_messages());
 
-            // Apply an inbound snapshot before advancing (advance stabilises it).
-            if !ready.snapshot().is_empty() {
-                let _ = store.wl().apply_snapshot(ready.snapshot().clone());
+                // Apply an inbound snapshot before advancing (advance stabilises it).
+                if !ready.snapshot().is_empty() {
+                    store.apply_snapshot(ready.snapshot().clone())?;
+                }
+
+                let committed = ready.take_committed_entries();
+                Self::apply_committed(&mut replica.raw, &store, committed, &mut applied)?;
+
+                if !ready.entries().is_empty() {
+                    store.append_entries(ready.entries())?;
+                }
+                if let Some(hs) = ready.hs() {
+                    store.save_hard_state(hs)?;
+                }
+                outbox.extend(ready.take_persisted_messages());
+
+                let mut light = replica.raw.advance(ready);
+                if let Some(commit) = light.commit_index() {
+                    store.save_commit(commit)?;
+                }
+                outbox.extend(light.take_messages());
+                let committed = light.take_committed_entries();
+                Self::apply_committed(&mut replica.raw, &store, committed, &mut applied)?;
+
+                replica.raw.advance_apply();
+                // Record how far the state machine was advanced. A crash before
+                // this write is covered by idempotent replay of `(applied, commit]`.
+                store.save_applied(replica.raw.raft.raft_log.applied())?;
             }
-
-            let committed = ready.take_committed_entries();
-            Self::apply_committed(&mut replica.raw, &store, committed, &mut applied);
-
-            if !ready.entries().is_empty() {
-                let _ = store.wl().append(ready.entries());
-            }
-            if let Some(hs) = ready.hs() {
-                store.wl().set_hardstate(hs.clone());
-            }
-            outbox.extend(ready.take_persisted_messages());
-
-            let mut light = replica.raw.advance(ready);
-            if let Some(commit) = light.commit_index() {
-                store.wl().mut_hard_state().set_commit(commit);
-            }
-            outbox.extend(light.take_messages());
-            let committed = light.take_committed_entries();
-            Self::apply_committed(&mut replica.raw, &store, committed, &mut applied);
-
-            replica.raw.advance_apply();
         }
-
-        self.nodes.insert(id, replica);
 
         for entry in applied {
             if let Some(command) = entry.command {
+                // Idempotent: keyed by log index, and Raft's Log Matching property
+                // guarantees the same index+term always carries the same bytes.
                 self.applied.insert(entry.index, command);
             }
         }
+        Ok(())
     }
 
     /// Apply committed entries: configuration changes are made effective on the
     /// replica (updating its membership), normal commands are collected for the
     /// applied state machine.
     fn apply_committed(
-        raft: &mut RawNode<MemStorage>,
-        store: &MemStorage,
+        raft: &mut RawNode<S>,
+        store: &S,
         entries: Vec<Entry>,
         applied: &mut Vec<Applied>,
-    ) {
+    ) -> Result<()> {
         for entry in entries {
             let index = entry.get_index();
             match entry.get_entry_type() {
@@ -544,7 +622,7 @@ impl RaftGroup {
                     let mut cc = ConfChange::default();
                     if cc.merge_from_bytes(&entry.data).is_ok() {
                         if let Ok(cs) = raft.apply_conf_change(&cc) {
-                            store.wl().set_conf_state(cs);
+                            store.save_conf_state(&cs)?;
                         }
                     }
                     applied.push(Applied {
@@ -556,7 +634,7 @@ impl RaftGroup {
                     let mut cc = ConfChangeV2::default();
                     if cc.merge_from_bytes(&entry.data).is_ok() {
                         if let Ok(cs) = raft.apply_conf_change(&cc) {
-                            store.wl().set_conf_state(cs);
+                            store.save_conf_state(&cs)?;
                         }
                     }
                     applied.push(Applied {
@@ -574,12 +652,41 @@ impl RaftGroup {
                 }
             }
         }
+        Ok(())
+    }
+}
+
+impl RaftGroup<MemStorage> {
+    /// Form an **in-memory** group for `vp` and elect a leader.
+    ///
+    /// This is the feasibility path: the Raft log and hard state live only in
+    /// `MemStorage`, so nothing survives a process restart. Use
+    /// [`RaftGroup::bootstrap_durable`] for the durable path.
+    pub fn bootstrap(vp: VpId, members: &[(NodeId, FailureDomain)]) -> Result<Self> {
+        Self::form(vp, members, None)
+    }
+}
+
+impl RaftGroup<RaftStore> {
+    /// Form a **durable** group for `vp`, persisting each replica's log, hard
+    /// state, and snapshots under `root` (`phase-2-raft-persistence.md` §3.2).
+    pub fn bootstrap_durable(
+        vp: VpId,
+        members: &[(NodeId, FailureDomain)],
+        root: impl AsRef<Path>,
+    ) -> Result<Self> {
+        Self::form(vp, members, Some(root.as_ref().to_path_buf()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use raft::storage::{GetEntriesContext, RaftState, Storage};
+
+    use crate::raft_store::replica_dir;
 
     fn members(n: u64) -> Vec<(NodeId, FailureDomain)> {
         (1..=n)
@@ -748,5 +855,141 @@ mod tests {
         ));
         let upto = g.commit_index();
         assert_eq!(g.compact(upto).unwrap(), upto);
+    }
+
+    #[test]
+    fn a_durable_group_commits_and_persists_to_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = RaftGroup::bootstrap_durable(VpId(7), &members(3), dir.path()).unwrap();
+        assert_eq!(g.leader(), Some(NodeId::new(1)));
+
+        let c = g.propose(b"durable").unwrap();
+        assert!(c.is_committed());
+        let index = c.index();
+        assert_eq!(g.command_at(index).unwrap(), b"durable");
+
+        // Every replica's log and state were written under its directory.
+        for id in 1..=3u64 {
+            let replica = replica_dir(dir.path(), VpId(7), id);
+            let log = std::fs::metadata(replica.join("raft.log")).unwrap().len();
+            let state = std::fs::metadata(replica.join("raft.state")).unwrap().len();
+            // The log holds at least the file header plus frames.
+            assert!(log > 16, "node {id} log too small: {log}");
+            assert!(state > 0, "node {id} has no durable state");
+        }
+    }
+
+    thread_local! {
+        /// When set, [`FlakyStore::append_entries`] fails. Thread-local so the
+        /// failure cannot leak into the other tests, each on its own thread.
+        static FAIL_APPENDS: AtomicBool = const { AtomicBool::new(false) };
+    }
+
+    /// A delegating store whose `append_entries` can be made to fail on demand,
+    /// to prove the driver never advances past — or acknowledges — a write whose
+    /// persistence failed.
+    #[derive(Clone)]
+    struct FlakyStore {
+        inner: MemStorage,
+    }
+
+    impl Storage for FlakyStore {
+        fn initial_state(&self) -> raft::Result<RaftState> {
+            self.inner.initial_state()
+        }
+
+        fn entries(
+            &self,
+            low: u64,
+            high: u64,
+            max_size: impl Into<Option<u64>>,
+            context: GetEntriesContext,
+        ) -> raft::Result<Vec<Entry>> {
+            self.inner.entries(low, high, max_size, context)
+        }
+
+        fn term(&self, idx: u64) -> raft::Result<u64> {
+            self.inner.term(idx)
+        }
+
+        fn first_index(&self) -> raft::Result<u64> {
+            self.inner.first_index()
+        }
+
+        fn last_index(&self) -> raft::Result<u64> {
+            self.inner.last_index()
+        }
+
+        fn snapshot(&self, request_index: u64, to: u64) -> raft::Result<Snapshot> {
+            self.inner.snapshot(request_index, to)
+        }
+    }
+
+    impl MutableStorage for FlakyStore {
+        fn new_member(
+            _root: Option<&Path>,
+            _vp: VpId,
+            _id: u64,
+            initial: &ConfState,
+        ) -> Result<Self> {
+            Ok(FlakyStore {
+                inner: MemStorage::new_member(None, VpId(0), 0, initial)?,
+            })
+        }
+
+        fn append_entries(&self, entries: &[Entry]) -> Result<()> {
+            if FAIL_APPENDS.with(|f| f.load(Ordering::Relaxed)) {
+                return Err(Error::StoreCorrupt {
+                    file: "raft.log",
+                    reason: "injected append failure".into(),
+                });
+            }
+            self.inner.append_entries(entries)
+        }
+
+        fn save_hard_state(&self, hs: &HardState) -> Result<()> {
+            self.inner.save_hard_state(hs)
+        }
+
+        fn save_commit(&self, commit: u64) -> Result<()> {
+            self.inner.save_commit(commit)
+        }
+
+        fn save_applied(&self, applied: u64) -> Result<()> {
+            self.inner.save_applied(applied)
+        }
+
+        fn save_conf_state(&self, cs: &ConfState) -> Result<()> {
+            self.inner.save_conf_state(cs)
+        }
+
+        fn apply_snapshot(&self, snapshot: Snapshot) -> Result<()> {
+            self.inner.apply_snapshot(snapshot)
+        }
+
+        fn compact_log(&self, index: u64, payload: Vec<u8>) -> Result<()> {
+            self.inner.compact_log(index, payload)
+        }
+    }
+
+    #[test]
+    fn a_failed_persistence_is_never_acknowledged() {
+        // Form the group while appends succeed, then make them fail: the write
+        // must surface the error and must never be reported committed.
+        let mut g = RaftGroup::<FlakyStore>::form(VpId(7), &members(3), None).unwrap();
+        assert_eq!(g.leader(), Some(NodeId::new(1)));
+        let committed_before = g.commit_index();
+
+        FAIL_APPENDS.with(|f| f.store(true, Ordering::Relaxed));
+        let result = g.propose(b"unsafe");
+        FAIL_APPENDS.with(|f| f.store(false, Ordering::Relaxed));
+
+        assert!(
+            matches!(result, Err(Error::StoreCorrupt { .. })),
+            "a failed append must surface an error, got {result:?}"
+        );
+        // Nothing was acknowledged, and the commit index did not advance.
+        assert_eq!(g.commit_index(), committed_before);
+        assert!(g.command_at(committed_before + 1).is_none());
     }
 }

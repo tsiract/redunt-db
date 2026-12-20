@@ -1,5 +1,9 @@
 # ReduntDB — Phase 0 Makefile
 #
+# Bare `make` (and `make install`) bootstraps the developer environment: it
+# detects what is missing and installs the Rust toolchain and every other
+# dependency (protoc, jscpd/Node, gh) — see scripts/bootstrap.sh.
+#
 # Required contract (PLAN.md §16; docs/plans/architecture/rust-architecture.md §8):
 #   make dev    start the development process (MUST call `make kill` first)
 #   make kill   terminate processes started by development commands (PID-scoped,
@@ -15,7 +19,22 @@
 # no "nothing to do" no-op branches.
 
 SHELL := /bin/bash
-.DEFAULT_GOAL := help
+# Bare `make` bootstraps the environment rather than printing help; run
+# `make help` for the target list.
+.DEFAULT_GOAL := install
+
+# Ensure the cargo bin and Homebrew are visible to every recipe, so `make`
+# works from a non-login shell where ~/.cargo/bin is not yet on PATH.
+export PATH := $(HOME)/.cargo/bin:/opt/homebrew/bin:$(PATH)
+
+# The raft-proto build needs protoc 3.21.12 (protobuf-build 0.14 rejects
+# protoc >= 4, e.g. Homebrew's 37). `make install` provisions it at
+# ~/.local/bin/protoc312; prefer it when present, otherwise fall back to
+# whatever protoc the environment already provides (as on CI runners).
+PROTOC ?= $(shell test -x "$(HOME)/.local/bin/protoc312" && echo "$(HOME)/.local/bin/protoc312")
+ifneq ($(PROTOC),)
+export PROTOC
+endif
 
 DEV_PORT ?= 7878
 DEV_DIR  ?= .redunt-dev
@@ -25,10 +44,11 @@ BIN      ?= redunt-server
 
 CARGO := cargo
 
-.PHONY: help dev kill check test bench clean fmt clippy doc dup-check build
+.PHONY: help install dev kill check test bench clean fmt clippy doc dup-check build
 
 help:
 	@echo "ReduntDB development targets:"
+	@echo "  make / make install  install missing toolchain + dependencies (rust, protoc, jscpd, gh)"
 	@echo "  make dev     start the dev harness on port $(DEV_PORT) (kills previous first)"
 	@echo "  make kill    stop dev processes started by 'make dev'"
 	@echo "  make check   deterministic quality gate (fmt + clippy + doc + build + test + dup-check)"
@@ -40,6 +60,12 @@ help:
 	@echo "  make dup-check  detect duplicate code (jscpd, threshold from .jscpd.json)"
 	@echo "  make build   build (release)"
 	@echo "  make clean   remove build artifacts"
+
+# --- environment lifecycle -------------------------------------------------
+
+# Idempotent: installs only what is missing (see scripts/bootstrap.sh).
+install:
+	@bash scripts/bootstrap.sh
 
 # --- development lifecycle -------------------------------------------------
 

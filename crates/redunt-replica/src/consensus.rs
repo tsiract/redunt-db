@@ -82,6 +82,7 @@ use raft::storage::MemStorage;
 use raft::StateRole;
 use slog::{o, Discard, Logger};
 
+use redunt_core::codec::{read_bytes, read_uvarint, write_uvarint};
 use redunt_partition::{NodeId, VpId};
 
 use crate::error::{Error, Result};
@@ -346,10 +347,12 @@ impl<S: MutableStorage> RaftGroup<S> {
             let applied = replica.raw.raft.raft_log.applied();
             let target = upto.min(applied);
             if target > 0 {
-                // The snapshot payload is the feasibility module's applied state;
-                // a real engine snapshot is P2.1.4. `compact_log` persists the
-                // snapshot watermark and drops the prefix durably.
-                replica.raw.store().compact_log(target, Vec::new())?;
+                // The snapshot payload is the applied state machine up to the
+                // compaction point, so a replica that later needs a discarded
+                // entry (or a restarted node) can rebuild the state machine from
+                // the snapshot alone rather than replaying the whole log.
+                let payload = encode_applied(&self.applied, target);
+                replica.raw.store().compact_log(target, payload)?;
             }
         }
         Ok(upto)
@@ -679,6 +682,66 @@ impl RaftGroup<RaftStore> {
     }
 }
 
+/// Version tag for the applied-state snapshot payload. A payload with any other
+/// version is rejected as a format error rather than misread.
+const APPLIED_SNAPSHOT_VERSION: u32 = 1;
+
+/// Encode the applied state machine — every command at index `<= upto` — as a
+/// self-describing, version-tagged snapshot payload.
+///
+/// Format: `version(u32 le) || count(uvarint) || (index(uvarint) || len(uvarint)
+/// || data)*`. The enclosing `raft.snapshot` file is CRC-guarded by the store, so
+/// a corrupt payload is caught before this decoder runs.
+pub fn encode_applied(applied: &BTreeMap<u64, Vec<u8>>, upto: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&APPLIED_SNAPSHOT_VERSION.to_le_bytes());
+    let entries: Vec<(&u64, &Vec<u8>)> = applied.range(..=upto).collect();
+    write_uvarint(&mut out, entries.len() as u64);
+    for (index, data) in entries {
+        write_uvarint(&mut out, *index);
+        write_uvarint(&mut out, data.len() as u64);
+        out.extend_from_slice(data);
+    }
+    out
+}
+
+/// Decode an applied-state snapshot payload produced by [`encode_applied`].
+pub fn decode_applied(bytes: &[u8]) -> Result<BTreeMap<u64, Vec<u8>>> {
+    if bytes.len() < 4 {
+        return Err(Error::StoreCorrupt {
+            file: "raft.snapshot",
+            reason: "truncated applied-snapshot header".into(),
+        });
+    }
+    let version = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    if version != APPLIED_SNAPSHOT_VERSION {
+        return Err(Error::StoreFormat {
+            file: "raft.snapshot",
+            version: version as u64,
+        });
+    }
+    let mut pos = 4usize;
+    let count = read_uvarint(bytes, &mut pos).map_err(applied_codec_err)?;
+    let mut out = BTreeMap::new();
+    for _ in 0..count {
+        let index = read_uvarint(bytes, &mut pos).map_err(applied_codec_err)?;
+        let len = read_uvarint(bytes, &mut pos).map_err(applied_codec_err)? as usize;
+        let data = read_bytes(bytes, &mut pos, len)
+            .map_err(applied_codec_err)?
+            .to_vec();
+        out.insert(index, data);
+    }
+    Ok(out)
+}
+
+/// Map a codec error from decoding an applied-state snapshot to a store error.
+fn applied_codec_err(e: redunt_core::Error) -> Error {
+    Error::StoreCorrupt {
+        file: "raft.snapshot",
+        reason: e.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -991,5 +1054,110 @@ mod tests {
         // Nothing was acknowledged, and the commit index did not advance.
         assert_eq!(g.commit_index(), committed_before);
         assert!(g.command_at(committed_before + 1).is_none());
+    }
+
+    #[test]
+    fn applied_snapshot_round_trips() {
+        let mut applied = BTreeMap::new();
+        applied.insert(1u64, b"a".to_vec());
+        applied.insert(2u64, b"bb".to_vec());
+        applied.insert(3u64, Vec::new());
+        let encoded = encode_applied(&applied, 2);
+        let decoded = decode_applied(&encoded).unwrap();
+        // Only entries up to `upto` are captured.
+        assert_eq!(decoded.len(), 2);
+        assert_eq!(decoded.get(&1).unwrap(), b"a");
+        assert_eq!(decoded.get(&2).unwrap(), b"bb");
+        assert!(!decoded.contains_key(&3));
+    }
+
+    #[test]
+    fn applied_snapshot_rejects_a_bad_version_and_truncation() {
+        assert!(matches!(
+            decode_applied(&[0u8; 3]),
+            Err(Error::StoreCorrupt { .. })
+        ));
+        // A well-formed framing but an unknown version is a format error.
+        assert!(matches!(
+            decode_applied(&[9, 0, 0, 0, 0]),
+            Err(Error::StoreFormat { .. })
+        ));
+        // A valid header but a truncated entry body is corrupt.
+        let mut bad = encode_applied(&BTreeMap::from([(1u64, b"x".to_vec())]), 1);
+        bad.pop();
+        assert!(matches!(
+            decode_applied(&bad),
+            Err(Error::StoreCorrupt { .. })
+        ));
+    }
+
+    #[test]
+    fn compaction_persists_the_applied_prefix_into_the_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = RaftGroup::bootstrap_durable(VpId(7), &members(3), dir.path()).unwrap();
+        for i in 0..3u8 {
+            assert!(g.propose([i]).unwrap().is_committed());
+        }
+        let upto = g.commit_index();
+        g.compact(upto).unwrap();
+
+        // The snapshot written by compaction carries the applied state machine,
+        // so a replica (or a restarted node) can rebuild the state machine from
+        // the snapshot alone.
+        let store = g.nodes.get(&1).unwrap().raw.store();
+        let snapshot = store.snapshot(0, 0).unwrap();
+        assert_eq!(snapshot.get_metadata().index, upto);
+        let recovered = decode_applied(snapshot.data.as_ref()).unwrap();
+        assert_eq!(recovered.get(&upto).unwrap(), &[2u8]);
+        assert!(recovered.len() >= 3);
+    }
+
+    #[test]
+    fn a_durable_displaced_replica_catches_up_by_snapshot_transfer() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = RaftGroup::bootstrap_durable(VpId(7), &members(3), dir.path()).unwrap();
+        // The leader's election appends an empty no-op at index 1, so `"a"` is
+        // not necessarily at index 1; capture its actual index.
+        let a_index = g.propose(b"a").unwrap().index();
+
+        // Let one durable replica fall behind, keep committing without it, then
+        // discard the prefix it would need — its only route back is a
+        // leader-shipped snapshot.
+        g.fail(NodeId::new(3)).unwrap();
+        g.propose(b"b").unwrap();
+        g.propose(b"c").unwrap();
+        let commit = g.commit_index();
+        g.compact(commit).unwrap();
+
+        // The snapshot the leader will ship carries the applied prefix as a
+        // decodable payload (not an empty placeholder).
+        let leader = g.leader().unwrap();
+        let shipped = g
+            .nodes
+            .get(&leader.get())
+            .unwrap()
+            .raw
+            .store()
+            .snapshot(0, 3)
+            .unwrap();
+        assert_eq!(shipped.get_metadata().index, commit);
+        let carried = decode_applied(shipped.data.as_ref()).unwrap();
+        assert_eq!(carried.get(&a_index).unwrap(), b"a");
+
+        // The revived follower installs the snapshot durably and reaches the
+        // committed index; its own on-disk snapshot now carries the payload.
+        g.revive(NodeId::new(3)).unwrap();
+        assert!(g.propose(b"tail").unwrap().is_committed());
+        assert_eq!(g.applied_index(NodeId::new(3)).unwrap(), g.commit_index());
+
+        let follower_dir = replica_dir(dir.path(), VpId(7), 3);
+        let (store, report) = RaftStore::open(&follower_dir, &ConfState::default()).unwrap();
+        assert!(
+            report.snapshot_present,
+            "the follower never persisted a snapshot"
+        );
+        assert_eq!(store.snapshot_index(), commit);
+        let on_disk = decode_applied(store.snapshot(0, 0).unwrap().data.as_ref()).unwrap();
+        assert_eq!(on_disk.get(&a_index).unwrap(), b"a");
     }
 }

@@ -2288,6 +2288,19 @@ persistence and application boundaries; no committed-data loss within the suppor
 no split-brain writes within the tested model; existing distributed tests remain green;
 `make check` passes; durability limitations explicitly documented.
 
+**Status (P2.1).** **P2.1.1–P2.1.7 are implemented, tested and gate-green — awaiting explicit
+acceptance.** Deliverables: the persistence-architecture audit
+(`docs/plans/architecture/phase-2-raft-persistence.md`, P2.1.1); the durable `RaftStore` backend
+(`crates/redunt-replica/src/raft_store.rs`, P2.1.2); the enforced consensus↔application-state
+ordering (`crates/redunt-replica/src/consensus.rs`, P2.1.3); snapshot/compaction integration
+(P2.1.4); real restart/rejoin recovery (P2.1.5); the written per-acknowledgement-mode durability
+contract (`docs/plans/architecture/phase-2-durability-contract.md`, P2.1.6); and the multi-process
+fault-injection validation (`crates/redunt-replica/tests/raft_faults.rs`, P2.1.7). `make check` is
+green; the milestone report is
+[`docs/plans/reports/phase2-p2.1-durable-consensus-report.md`](docs/plans/reports/phase2-p2.1-durable-consensus-report.md).
+Passing `make check` is **not** acceptance (§21.2): P2.2 must not begin until P2.1 is explicitly
+accepted.
+
 21.6 Sequencing and acceptance
 
 Milestones run **P2.1 → P2.2 → P2.3 → P2.4 → P2.5 → P2.6**. Do not execute all milestones in one

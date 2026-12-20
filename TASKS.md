@@ -806,39 +806,39 @@ accepted because `make check` is green.
 Objective: eliminate the in-memory Raft persistence limitation and establish a durable consensus
 implementation integrated with ReduntDB's actual storage and transaction lifecycle.
 
-- [ ] **P2.1.1 Persistence-architecture audit.** Inspect `crates/redunt-replica/src/consensus.rs`,
+- [x] **P2.1.1 Persistence-architecture audit.** Inspect `crates/redunt-replica/src/consensus.rs`,
   `redunt-storage`, `redunt-tx` (WAL), snapshot/recovery code, node transport, and partition
   ownership; produce a concrete persistence architecture identifying where the Raft log, hard
   state, commit index, applied index, snapshot metadata and contents, and membership configuration
   live, how log truncation is coordinated with snapshots, how recovery reconstructs consensus
   state, and how a restarted node rejoins its partition group — and explicitly identify any
   mismatch between the consensus log and the database WAL.
-- [ ] **P2.1.2 Durable Raft storage.** A real persistent `raft::storage::Storage` backend
+- [x] **P2.1.2 Durable Raft storage.** A real persistent `raft::storage::Storage` backend
   (log entries, hard state, term, vote, commit index, snapshot metadata + contents, membership
   configuration, applied index) that persists state before acknowledging the corresponding
   durability condition, preserves Raft's required persistence ordering, handles partial writes,
   truncated records, invalid checksums, unsupported format versions, and interrupted writes, and
   never silently truncates or unsafely reuses the log. `MemStorage` remains only in isolated tests.
-- [ ] **P2.1.3 Consensus and application-state ordering.** Define and enforce the ordering
+- [x] **P2.1.3 Consensus and application-state ordering.** Define and enforce the ordering
   proposal → log persistence → quorum replication → commit advancement → state-machine application
   → database transaction application → client acknowledgement, correctly handling failed
   persistence, failed replication, leader changes, repeated proposals, interrupted application,
   duplicate application attempts, and recovery after commit-before-application; application is
   idempotent.
-- [ ] **P2.1.4 Snapshot and compaction integration.** Durable snapshot creation from a consistent
+- [x] **P2.1.4 Snapshot and compaction integration.** Durable snapshot creation from a consistent
   application state, metadata validation, persistence, installation, transfer between nodes,
   recovery from a snapshot plus subsequent log entries, checksum validation, version compatibility,
   and safe log compaction that never discards entries still required for recovery.
-- [ ] **P2.1.5 Node restart and rejoining.** Real restart recovery tested for leader restart,
+- [x] **P2.1.5 Node restart and rejoining.** Real restart recovery tested for leader restart,
   follower restart, multiple follower restarts, restart after a committed write, after an
   uncommitted proposal, during snapshot creation, during snapshot installation, during log
   compaction, after leadership transfer, and after membership changes — verifying a restarted node
   cannot serve stale data as current and stale leadership/ownership cannot authorize writes.
-- [ ] **P2.1.6 Durability contract.** An explicit written contract per acknowledgement mode:
+- [x] **P2.1.6 Durability contract.** An explicit written contract per acknowledgement mode:
   required persistence operations, required quorum, required replica state, failure scenarios
   covered and not covered, recovery expectations, and data-loss boundaries — distinguishing
   process-crash from machine-crash and power-loss durability, and claiming nothing untested.
-- [ ] **P2.1.7 Fault-injection validation.** Extend the real multi-node harness to inject failures
+- [x] **P2.1.7 Fault-injection validation.** Extend the real multi-node harness to inject failures
   before/during/after log append, before/during replication, after quorum acknowledgement,
   before/after commit advancement, before/during/after application, before client acknowledgement,
   and during snapshot persistence/installation/compaction; verify committed writes survive
@@ -846,7 +846,21 @@ implementation integrated with ReduntDB's actual storage and transaction lifecyc
   no two leaders commit conflicting histories, applied state matches committed state, and recovery
   is repeatable — using real child processes and real persistent storage.
 
-**Status.** Not started. Awaiting the Phase 2 pull request.
+**Status.** **P2.1.1–P2.1.7 implemented, tested and gate-green — awaiting explicit acceptance.**
+The durable consensus path is a real persistent `raft::storage::Storage` backend (`RaftStore`: a
+CRC-framed append-only log, an atomically-rewritten hard-state file, and atomically-rewritten
+snapshots under `<root>/<vp>/node-<id>/`), the consensus ↔ application-state ordering is enforced
+with every persistence call `?`-propagated, log compaction + snapshot install follow the fixed
+`snapshot → log → state` ordering, a restarted node rebuilds consensus and applied state from disk,
+the per-acknowledgement-mode durability contract is written
+([`phase-2-durability-contract.md`](docs/plans/architecture/phase-2-durability-contract.md)), and
+`crates/redunt-replica/tests/raft_faults.rs` injects a real child-process `SIGABRT` at each Raft
+boundary (before/during/after append, before replicate, after hard-state persist, before/after
+commit-persist, before/after apply, before client ack, before/after snapshot persist) and verifies
+committed writes survive, uncommitted writes are never reported committed, recovered nodes
+converge, applied state matches committed state, and recovery is repeatable. `make check` is green.
+P2.1 is **not** accepted because `make check` is green; the milestone report is
+[`docs/plans/reports/phase2-p2.1-durable-consensus-report.md`](docs/plans/reports/phase2-p2.1-durable-consensus-report.md).
 
 ### P2.2 - Storage Lifecycle and Version Reclamation
 

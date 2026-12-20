@@ -42,7 +42,13 @@ PID_FILE ?= .redunt-dev.pid
 LOG_FILE ?= .redunt-dev.log
 BIN      ?= redunt-server
 
-CARGO := cargo
+# Locate cargo. GNU make's direct-exec path (used by dev/test/build/bench/fmt/
+# clippy, which run `cargo …` with no shell metacharacters) resolves the program
+# with the PATH make *started* with, not the PATH exported above — so `make dev`
+# from a shell without ~/.cargo/bin on PATH would fail with "cargo: No such file
+# or directory". Resolve cargo to an absolute path (the usual rustup location)
+# when possible; recipes that go through a shell inherit the exported PATH.
+CARGO ?= $(firstword $(wildcard $(HOME)/.cargo/bin/cargo /usr/local/bin/cargo) cargo)
 
 .PHONY: help install dev kill check test bench clean fmt clippy doc dup-check build
 

@@ -95,6 +95,7 @@ use raft::StateRole;
 use slog::{o, Discard, Logger};
 
 use redunt_core::codec::{read_bytes, read_uvarint, write_uvarint};
+use redunt_core::fault::{self, FaultPoint};
 use redunt_partition::{NodeId, VpId};
 
 use crate::error::{Error, Result};
@@ -318,6 +319,9 @@ impl<S: MutableStorage> RaftGroup<S> {
         // (each replica fsyncs before it acknowledges, and the driver aborts the
         // `Ready` on any persistence failure), so this is a durable quorum.
         if self.commit_index() >= index {
+            // The entry is durably committed and applied; only the client
+            // acknowledgement remains (P2.1.7 injection point).
+            fault::fire(FaultPoint::BeforeClientAck);
             Ok(Commit::Committed { index, term, acks })
         } else {
             Ok(Commit::Pending { index, term, acks })
@@ -594,6 +598,10 @@ impl<S: MutableStorage> RaftGroup<S> {
                 if let Some(hs) = ready.hs() {
                     store.save_hard_state(hs)?;
                 }
+                // The local append and hard state are durable; the messages below
+                // (the `AppendEntries` that carry it to followers) are the
+                // replication step (P2.1.7 injection point).
+                fault::fire(FaultPoint::BeforeReplicate);
                 outbox.extend(ready.take_persisted_messages());
 
                 let mut light = replica.raw.advance(ready);
@@ -608,6 +616,11 @@ impl<S: MutableStorage> RaftGroup<S> {
                 // Record how far the state machine was advanced. A crash before
                 // this write is covered by idempotent replay of `(applied, commit]`.
                 store.save_applied(replica.raw.raft.raft_log.applied())?;
+            }
+            // Committed entries were applied and the applied watermark persisted;
+            // the shared applied state has not been updated yet (P2.1.7 point).
+            if !applied.is_empty() {
+                fault::fire(FaultPoint::AfterApplyEntry);
             }
         }
 
@@ -632,6 +645,9 @@ impl<S: MutableStorage> RaftGroup<S> {
     ) -> Result<()> {
         for entry in entries {
             let index = entry.get_index();
+            // The entry is committed; the state machine has not consumed it yet
+            // (P2.1.7 injection point).
+            fault::fire(FaultPoint::BeforeApplyEntry);
             match entry.get_entry_type() {
                 EntryType::EntryConfChange => {
                     let mut cc = ConfChange::default();

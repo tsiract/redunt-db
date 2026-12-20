@@ -26,3 +26,10 @@ protobuf = { workspace = true }
 proptest = { workspace = true }
 # Real temporary directories for the durable-store recovery tests (P2.1.2–P2.1.7).
 tempfile = { workspace = true }
+
+[features]
+default = []
+# Test-only crash-injection points used by the real multi-process fault harness
+# for the durable consensus path (P2.1.7). OFF by default so a production build
+# never reads `REDUNT_FAULT_POINT`; enabled by `--all-features` in `make check`.
+fault-inject = ["redunt-core/fault-inject"]

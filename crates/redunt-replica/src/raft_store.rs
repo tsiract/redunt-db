@@ -59,6 +59,7 @@ use raft::storage::{GetEntriesContext, MemStorage, RaftState, Storage};
 use raft::{Error as RaftError, StorageError};
 
 use redunt_core::codec::{read_bytes, read_uvarint, write_uvarint};
+use redunt_core::fault::{self, FaultPoint};
 use redunt_partition::VpId;
 
 use crate::error::{Error, Result};
@@ -600,7 +601,10 @@ impl MutableStorage for RaftStore {
         inner.term = hs.term;
         inner.vote = hs.vote;
         inner.commit = hs.commit;
-        inner.flush_state()
+        inner.flush_state()?;
+        // The vote and any advanced commit index are now on stable storage.
+        fault::fire(FaultPoint::AfterHardStatePersist);
+        Ok(())
     }
 
     fn save_commit(&self, commit: u64) -> Result<()> {
@@ -639,6 +643,7 @@ impl MutableStorage for RaftStore {
 impl Inner {
     /// Append to the durable log, truncating a conflicting suffix first.
     fn append_locked(&mut self, entries: &[Entry]) -> Result<()> {
+        fault::fire(FaultPoint::BeforeLogAppend);
         let first_new = entries[0].get_index();
         let first = self.first_index();
         if first_new < first {
@@ -683,7 +688,11 @@ impl Inner {
             .seek(SeekFrom::Start(self.log_len))
             .map_err(Error::StoreIo)?;
         self.log_file.write_all(&buf).map_err(Error::StoreIo)?;
+        // Bytes are in the file but not yet `fsync`ed; the in-memory bookkeeping
+        // (log_len/meta) is not updated yet either.
+        fault::fire(FaultPoint::DuringLogAppend);
         self.log_file.sync_all().map_err(Error::StoreIo)?;
+        fault::fire(FaultPoint::AfterLogAppend);
         self.log_len = offset;
         self.meta.extend(new_meta);
         Ok(())
@@ -699,6 +708,7 @@ impl Inner {
             )));
         }
         // 1. Persist the snapshot durably.
+        fault::fire(FaultPoint::BeforeSnapshotPersist);
         self.write_snapshot_file(&snapshot)?;
         // 2. Reset the log: its prefix is now inside the snapshot.
         self.log_file
@@ -740,7 +750,9 @@ impl Inner {
             meta.set_conf_state(self.conf_state.clone());
         }
         snap.data = payload.into();
+        fault::fire(FaultPoint::BeforeSnapshotPersist);
         self.write_snapshot_file(&snap)?;
+        fault::fire(FaultPoint::AfterSnapshotPersist);
         self.snapshot = Some(snap);
 
         // Retain only the entries after `index`; rewrite the log atomically.

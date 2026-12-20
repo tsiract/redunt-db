@@ -63,6 +63,18 @@
 //! carries the same bytes; replaying `(applied, commit]` after a crash is
 //! therefore safe.
 //!
+//! ## Restart and rejoin (P2.1.5)
+//!
+//! [`RaftGroup::restart`] rebuilds a replica from its durable store, exactly as
+//! a process restart does: the in-memory `RawNode` is dropped and re-created over
+//! the re-opened [`RaftStore`], which recovers the persisted term, vote, log,
+//! commit index, applied watermark, membership, and snapshot. A restarted node
+//! returns as a **follower** carrying its recovered term, so it cannot resume a
+//! dead leadership or re-use a vote already cast. Its replicated state machine is
+//! reconstructed by [`recover_applied`] — the snapshot payload plus the committed
+//! log suffix — which is the same `(first_index, committed]` window the library
+//! itself replays on startup.
+//!
 //! ## Scope boundary
 //!
 //! The durable [`RaftStore`] holds the Raft *log*, hard state, and snapshots; the
@@ -78,7 +90,7 @@ use std::path::{Path, PathBuf};
 
 use protobuf::Message as PbMessage;
 use raft::prelude::*;
-use raft::storage::MemStorage;
+use raft::storage::{GetEntriesContext, MemStorage};
 use raft::StateRole;
 use slog::{o, Discard, Logger};
 
@@ -680,6 +692,94 @@ impl RaftGroup<RaftStore> {
     ) -> Result<Self> {
         Self::form(vp, members, Some(root.as_ref().to_path_buf()))
     }
+
+    /// **Restart** `node` from its durable store, exactly as a process restart
+    /// would: the in-memory replica is dropped and rebuilt by re-opening the
+    /// node's files, which recovers its persisted term, vote, log, commit,
+    /// applied watermark, and snapshot. The replicated state machine is then
+    /// reconstructed from the snapshot payload plus the committed log suffix
+    /// ([`recover_applied`]) and reconciled with the group's applied map.
+    ///
+    /// A restarted node comes back as a **follower** with its recovered term, so
+    /// it neither resumes a stale leadership nor re-uses a vote it already cast
+    /// — stale leadership cannot authorize a write (§5 of the milestone).
+    ///
+    /// Only the durable backend can restart: the in-memory backend has no state
+    /// on disk to recover from.
+    pub fn restart(&mut self, node: NodeId) -> Result<()> {
+        let id = node.get();
+        let domain = self
+            .nodes
+            .get(&id)
+            .map(|r| r.domain)
+            .ok_or(Error::UnknownNode { node })?;
+        // Re-open the node's durable store (recovering term/vote/log/snapshot).
+        let storage =
+            RaftStore::new_member(self.root.as_deref(), self.vp, id, &ConfState::default())?;
+        let raw = RawNode::new(&Self::config(id), storage.clone(), &self.logger)
+            .map_err(Error::Consensus)?;
+
+        // Reconstruct the node's state machine and check it agrees with the
+        // group's view wherever the two overlap. A disagreement would mean a
+        // restarted node diverged from the committed history — a correctness
+        // failure, never silently accepted.
+        let recovered = recover_applied(&storage)?;
+        for (index, command) in &recovered {
+            if let Some(known) = self.applied.get(index) {
+                if known != command {
+                    return Err(Error::StoreCorrupt {
+                        file: "raft.snapshot",
+                        reason: format!(
+                            "recovered command at index {index} disagrees with the applied state"
+                        ),
+                    });
+                }
+            }
+        }
+        self.nodes.insert(id, Replica { raw, domain });
+        self.failed.remove(&id);
+        for (index, command) in recovered {
+            self.applied.entry(index).or_insert(command);
+        }
+        Ok(())
+    }
+}
+
+/// Reconstruct the replicated state machine from a durable store, the way a
+/// restarting node does: start from the snapshot payload (the applied state as
+/// of `snapshot.index`) and replay every **committed** normal entry after it.
+///
+/// This mirrors the library's own restart behaviour — on `RawNode::new` the
+/// `RaftLog` re-delivers entries in `(first_index, committed]`, where
+/// `first_index == snapshot.index + 1` — so the reconstructed map is exactly
+/// what the node applies after coming back up. Entries whose entry type is not
+/// `EntryNormal` (configuration changes) and the leader's empty no-op are not
+/// part of the command map, so they are skipped, matching how the live path
+/// fills `applied`.
+pub fn recover_applied(store: &RaftStore) -> Result<BTreeMap<u64, Vec<u8>>> {
+    // Key the replay window off the *durable* snapshot index: with no snapshot
+    // on disk the store synthesizes a metadata-only snapshot at the commit
+    // index, which would wrongly collapse the window to nothing.
+    let snap_index = store.snapshot_index();
+    let mut out = BTreeMap::new();
+    if snap_index > 0 {
+        let snapshot = store.snapshot(0, 0)?;
+        if !snapshot.data.is_empty() {
+            out = decode_applied(snapshot.data.as_ref())?;
+        }
+    }
+
+    let commit = store.hard_state().commit;
+    let low = snap_index + 1;
+    if commit >= low {
+        let entries = store.entries(low, commit + 1, None, GetEntriesContext::empty(false))?;
+        for entry in entries {
+            if entry.get_entry_type() == EntryType::EntryNormal && !entry.data.is_empty() {
+                out.insert(entry.get_index(), entry.data.to_vec());
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Version tag for the applied-state snapshot payload. A payload with any other
@@ -1159,5 +1259,242 @@ mod tests {
         assert_eq!(store.snapshot_index(), commit);
         let on_disk = decode_applied(store.snapshot(0, 0).unwrap().data.as_ref()).unwrap();
         assert_eq!(on_disk.get(&a_index).unwrap(), b"a");
+    }
+
+    // --- P2.1.5 node restart and rejoin recovery ---------------------------
+
+    fn durable(dir: &Path, n: u64) -> RaftGroup<RaftStore> {
+        RaftGroup::bootstrap_durable(VpId(7), &members(n), dir).unwrap()
+    }
+
+    fn store_hard_state(g: &RaftGroup<RaftStore>, id: u64) -> HardState {
+        g.nodes.get(&id).unwrap().raw.store().hard_state()
+    }
+
+    #[test]
+    fn a_restarted_follower_reconstructs_the_state_machine() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = durable(dir.path(), 3);
+        for i in 0..3u8 {
+            assert!(g.propose([i]).unwrap().is_committed());
+        }
+        let commit = g.commit_index();
+        let applied_before = g.applied.clone();
+
+        g.restart(NodeId::new(2)).unwrap();
+
+        // The reopened store rebuilds exactly the applied map the group holds.
+        let recovered = recover_applied(g.nodes.get(&2).unwrap().raw.store()).unwrap();
+        assert_eq!(recovered, applied_before);
+
+        // And the node rejoins, catching up to the committed index.
+        g.pump().unwrap();
+        assert_eq!(g.applied_index(NodeId::new(2)).unwrap(), commit);
+    }
+
+    #[test]
+    fn a_restarted_leader_does_not_authorize_writes_until_a_new_election() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = durable(dir.path(), 3);
+        let commit = g.propose(b"a").unwrap().index();
+        assert_eq!(g.leader(), Some(NodeId::new(1)));
+
+        g.restart(NodeId::new(1)).unwrap();
+
+        // No stale leader: the restarted node is a follower, so the group has no
+        // leader and a write is refused rather than authorized by a dead term.
+        assert_eq!(g.leader(), None);
+        assert!(matches!(g.propose(b"x"), Err(Error::NoLeader { .. })));
+
+        // A successor is elected; the committed entry survives and writes resume.
+        g.campaign(NodeId::new(2)).unwrap();
+        let leader = g.leader().unwrap();
+        assert_ne!(leader, NodeId::new(1));
+        assert!(g.commit_index() >= commit);
+        assert_eq!(g.command_at(commit).unwrap(), b"a");
+        assert!(g.propose(b"b").unwrap().is_committed());
+    }
+
+    #[test]
+    fn a_restart_recovers_the_persisted_term_and_vote() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = durable(dir.path(), 3);
+        g.propose(b"a").unwrap();
+        let before = store_hard_state(&g, 1);
+        assert!(before.term > 0);
+        assert_eq!(before.vote, 1);
+
+        g.restart(NodeId::new(1)).unwrap();
+
+        // Term and vote are recovered from disk, so a restarted node cannot vote
+        // twice in the same term.
+        let after = store_hard_state(&g, 1);
+        assert_eq!(after.term, before.term);
+        assert_eq!(after.vote, before.vote);
+    }
+
+    #[test]
+    fn multiple_follower_restarts_converge() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = durable(dir.path(), 5);
+        for i in 0..4u8 {
+            g.propose([i]).unwrap();
+        }
+        g.restart(NodeId::new(2)).unwrap();
+        g.restart(NodeId::new(3)).unwrap();
+
+        let commit = g.propose(b"after").unwrap().index();
+        for id in 1..=5u64 {
+            assert_eq!(
+                g.applied_index(NodeId::new(id)).unwrap(),
+                commit,
+                "node {id} failed to converge"
+            );
+        }
+    }
+
+    #[test]
+    fn a_restart_recovers_a_committed_membership_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = durable(dir.path(), 3);
+        g.propose(b"x").unwrap();
+        let cs = g.add_node(NodeId::new(4), FailureDomain::new(4)).unwrap();
+        assert_eq!(cs.voters.len(), 4);
+
+        g.restart(NodeId::new(1)).unwrap();
+
+        // The recovered node rejoins the *committed* 4-voter configuration, not
+        // the stale 3-voter bootstrap configuration.
+        let recovered = g
+            .nodes
+            .get(&1)
+            .unwrap()
+            .raw
+            .store()
+            .initial_state()
+            .unwrap()
+            .conf_state;
+        assert_eq!(recovered.voters.len(), 4);
+        assert!(recovered.voters.contains(&4));
+    }
+
+    #[test]
+    fn a_restart_after_compaction_recovers_from_the_snapshot_plus_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = durable(dir.path(), 3);
+        for i in 0..4u8 {
+            g.propose([i]).unwrap();
+        }
+        let upto = g.commit_index();
+        g.compact(upto).unwrap();
+        for i in 4..6u8 {
+            g.propose([i]).unwrap();
+        }
+        let commit = g.commit_index();
+        let applied_before = g.applied.clone();
+
+        g.restart(NodeId::new(2)).unwrap();
+
+        // Recovery starts from the snapshot payload and replays the retained log
+        // suffix — the two together equal the full applied map.
+        assert!(g.nodes.get(&2).unwrap().raw.store().snapshot_index() >= 1);
+        let recovered = recover_applied(g.nodes.get(&2).unwrap().raw.store()).unwrap();
+        assert_eq!(recovered, applied_before);
+        g.pump().unwrap();
+        assert_eq!(g.applied_index(NodeId::new(2)).unwrap(), commit);
+    }
+
+    #[test]
+    fn a_restart_never_exposes_an_uncommitted_proposal_as_committed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = durable(dir.path(), 3);
+        let committed = g.propose(b"a").unwrap().index();
+
+        // Isolate the leader so its next proposal cannot reach a quorum.
+        g.fail(NodeId::new(2)).unwrap();
+        g.fail(NodeId::new(3)).unwrap();
+        let pending = g.propose(b"uncommitted").unwrap();
+        assert!(matches!(pending, Commit::Pending { .. }));
+        let uncommitted_index = pending.index();
+        assert!(uncommitted_index > committed);
+        assert_eq!(g.commit_index(), committed);
+
+        // The leader restarts: its durable commit index excludes the entry, so
+        // recovery never presents the uncommitted proposal as committed.
+        g.restart(NodeId::new(1)).unwrap();
+        let store = g.nodes.get(&1).unwrap().raw.store();
+        assert_eq!(store.hard_state().commit, committed);
+        assert!(!recover_applied(store)
+            .unwrap()
+            .contains_key(&uncommitted_index));
+    }
+
+    #[test]
+    fn a_restarted_node_reports_its_lag_rather_than_stale_data_as_current() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = durable(dir.path(), 3);
+        for i in 0..3u8 {
+            g.propose([i]).unwrap();
+        }
+        let commit_before = g.commit_index();
+
+        // Crash a follower, keep committing while it is down.
+        g.fail(NodeId::new(3)).unwrap();
+        for i in 3..6u8 {
+            g.propose([i]).unwrap();
+        }
+        let commit_now = g.commit_index();
+        assert!(commit_now > commit_before);
+
+        // Restart it: it recovers only what it durably had, so it reports a lag
+        // rather than claiming to be current.
+        g.restart(NodeId::new(3)).unwrap();
+        assert!(g.follower_read(NodeId::new(3)).unwrap().lag > 0);
+
+        // Once it rejoins, its read is current again.
+        g.pump().unwrap();
+        assert_eq!(g.applied_index(NodeId::new(3)).unwrap(), commit_now);
+        assert_eq!(g.follower_read(NodeId::new(3)).unwrap().lag, 0);
+    }
+
+    #[test]
+    fn recover_applied_rebuilds_the_state_machine_from_a_store_alone() {
+        // A direct exercise of `recover_applied`: build a store by hand, give it
+        // a snapshot plus a committed suffix, and check the reconstruction.
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = RaftStore::open(dir.path(), &ConfState::default()).unwrap();
+        let mut snapshot_entries = BTreeMap::new();
+        snapshot_entries.insert(1u64, b"a".to_vec());
+        snapshot_entries.insert(2u64, b"b".to_vec());
+        let mut snap = Snapshot::default();
+        snap.mut_metadata().index = 2;
+        snap.mut_metadata().term = 1;
+        snap.data = encode_applied(&snapshot_entries, 2).into();
+        store.apply_snapshot(snap).unwrap();
+
+        // A committed normal entry after the snapshot, plus a no-op that must be
+        // ignored.
+        let mut e3 = Entry::default();
+        e3.set_index(3);
+        e3.term = 1;
+        e3.data = b"c".to_vec().into();
+        let mut noop = Entry::default();
+        noop.set_index(4);
+        noop.term = 1;
+        store.append_entries(&[e3, noop]).unwrap();
+        store
+            .save_hard_state(&HardState {
+                term: 1,
+                commit: 4,
+                ..Default::default()
+            })
+            .unwrap();
+
+        let recovered = recover_applied(&store).unwrap();
+        assert_eq!(recovered.len(), 3);
+        assert_eq!(recovered.get(&1).unwrap(), b"a");
+        assert_eq!(recovered.get(&2).unwrap(), b"b");
+        assert_eq!(recovered.get(&3).unwrap(), b"c");
+        assert!(!recovered.contains_key(&4));
     }
 }
